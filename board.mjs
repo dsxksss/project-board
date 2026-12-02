@@ -6,7 +6,7 @@ let connection;
 const usage = `推进台 CLI · 所有操作结果为 JSON
 
 node board.mjs config
-node board.mjs task list [--project 项目] [--customer 客户] [--stage 状态] [--q 关键词] [--archive active|archived|all]
+node board.mjs task list [--project 项目] [--customer 客户] [--stage 状态] [--q 关键词] [--archive active|archived|all] [--deleted exclude|only|all]
 node board.mjs task show <编号>
 node board.mjs task archive <编号> [--revision 版本]
 node board.mjs task restore <编号> [--revision 版本]
@@ -68,7 +68,7 @@ async function request(path, method = 'GET', payload) {
 const taskOptions = ['title','project','stage','description','topic','evidence','customer','product','due-date','remind-daily'];
 const commands = new Map([
   ['config', [0, []]],
-  ['task list', [0, ['project','customer','stage','q','archive']]],
+  ['task list', [0, ['project','customer','stage','q','archive','deleted']]],
   ['task show', [1, []]],
   ['task archive', [1, ['revision']]],
   ['task restore', [1, ['revision']]],

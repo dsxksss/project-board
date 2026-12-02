@@ -5,7 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import demo from './demo.js';
 
-const { PROJECTS, STAGES, PRODUCTS, DEMO_TASKS, DEMO_REVIEWS } = demo;
+const { STAGES, DEMO_TASKS, DEMO_REVIEWS } = demo;
+const localMode = process.env.BOARD_LOCAL_MODE === '1';
 const root = dirname(fileURLToPath(import.meta.url));
 const dataDir = resolve(process.env.BOARD_DATA_DIR || join(root, 'data'));
 const dataFile = join(dataDir, 'board.json');
@@ -21,16 +22,48 @@ const imageTypes = {png:'image/png', jpg:'image/jpeg', gif:'image/gif', webp:'im
 const imagePath = /^\/images\/([a-f0-9]{64}\.(png|jpg|gif|webp))$/;
 const dist = join(root, 'dist');
 
-mkdirSync(imageDir, { recursive: true });
+const blank = localMode || process.env.BOARD_EMPTY === '1';
 let board = existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, 'utf8')) : {
-  tasks: process.env.BOARD_EMPTY === '1' ? [] : DEMO_TASKS,
-  reviews: process.env.BOARD_EMPTY === '1' ? [] : DEMO_REVIEWS,
+  tasks: blank ? [] : DEMO_TASKS,
+  reviews: blank ? [] : DEMO_REVIEWS,
   comments: [],
   history: [],
   nextTask: 1,
 };
 board.history ??= [];
+const { PROJECTS, PRODUCTS } = localMode ? localChoices() : demo;
+mkdirSync(imageDir, { recursive: true });
 if (!existsSync(dataFile)) persist(board);
+
+function localChoices() {
+  const configFile = join(dataDir, 'projects.json');
+  const config = existsSync(configFile) ? JSON.parse(readFileSync(configFile, 'utf8').replace(/^\uFEFF/, '')) : {};
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('projects.json 必须是 JSON 对象');
+  }
+
+  function names(key, defaults) {
+    const entries = Object.hasOwn(config, key) ? config[key] : defaults;
+    if (!Array.isArray(entries) || entries.length === 0 ||
+        entries.some(name => typeof name !== 'string' || !name.trim() || name.trim().length > 60)) {
+      throw new Error('projects.json 的 ' + key + ' 须为非空名称列表，每个名称最多 60 个字符');
+    }
+    const trimmed = entries.map(name => name.trim());
+    if (new Set(trimmed).size !== trimmed.length) throw new Error('projects.json 的 ' + key + ' 包含重复名称');
+    return trimmed;
+  }
+
+  const projects = new Set(names('projects', ['项目 A', '项目 B', '私有化部署']));
+  const products = new Set(names('products', ['Web', '服务端', '客户端']));
+  for (const task of board.tasks) {
+    if (task.project) projects.add(task.project);
+    if (task.product) products.add(task.product);
+  }
+  return {
+    PROJECTS: Array.from(projects, (name, index) => [name, name, demo.PROJECTS[index % demo.PROJECTS.length][2]]),
+    PRODUCTS: [...products],
+  };
+}
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
