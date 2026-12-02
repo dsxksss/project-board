@@ -49,7 +49,16 @@ function change(edit) {
   return result;
 }
 
+function taskView(task) {
+  if (!task.dueDate) return task;
+  const entry = board.history.findLast(entry => entry.taskId === task.id &&
+    (entry.type === 'created' || entry.changes?.some(change => change.field === 'dueDate')));
+  return entry ? {...task, dueDateSetAt:entry.at} : task;
+}
+
 function json(res, value, status = 200) {
+  if (Array.isArray(value.tasks)) value = {...value, tasks:value.tasks.map(taskView)};
+  else if (value.task) value = {...value, task:taskView(value.task)};
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(value));
 }
@@ -87,6 +96,17 @@ function taskIn(data, id, { writable = false } = {}) {
   return found;
 }
 
+function deadline(value) {
+  const date = field(value, '截止日期', 10);
+  if (!date) return '';
+  const parsed = new Date(date + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) ||
+      date.startsWith('0000-') || parsed.toISOString().slice(0, 10) !== date) {
+    fail(400, '截止日期必须是有效的 YYYY-MM-DD 日期');
+  }
+  return date;
+}
+
 function taskFields(input, existing = {}) {
   const value = (name, defaultValue = '') => Object.hasOwn(input, name) ? input[name] : (existing[name] ?? defaultValue);
   const title = field(value('title'), '任务名称', 160, true);
@@ -98,11 +118,17 @@ function taskFields(input, existing = {}) {
   const customer = deployment ? (field(value('customer'), '客户', 60) || '自己') : '';
   const product = deployment ? value('product') : '';
   if (deployment && !PRODUCTS.includes(product)) fail(400, '请选择部署产品');
+  const dueDate = deadline(value('dueDate'));
+  const remindDaily = value('remindDaily', false);
+  if (typeof remindDaily !== 'boolean') fail(400, '每日提醒必须为开启或关闭');
+  if (remindDaily && !dueDate && Object.hasOwn(input, 'remindDaily')) fail(400, '请先设置截止日期');
   return {
     title, project, stage, customer, product,
     topic: field(value('topic'), '标签', 32),
     description: field(value('description'), '任务说明', 12000),
     evidence: field(value('evidence'), '依据', 6000),
+    ...(dueDate || Object.hasOwn(existing, 'dueDate') ? {dueDate} : {}),
+    ...(remindDaily || Object.hasOwn(existing, 'remindDaily') ? {remindDaily: Boolean(dueDate) && remindDaily} : {}),
   };
 }
 
@@ -128,7 +154,7 @@ function invalidArchivedStage(task, fields) {
 function applyTaskFields(task, fields) {
   if (invalidArchivedStage(task, fields)) fail(409, '归档只适用于已完成任务，修改状态前请先恢复');
   const changes = Object.entries(fields).filter(([key, value]) => task[key] !== value).map(([key, after]) => ({
-    field: key, before: task[key] ?? '', after,
+    field: key, before: task[key] ?? (key === 'remindDaily' ? false : ''), after,
   }));
   if (changes.length) {
     Object.assign(task, fields, { revision: task.revision + 1, updated: new Date().toISOString() });
@@ -136,65 +162,82 @@ function applyTaskFields(task, fields) {
   return changes;
 }
 
-function setArchivedTasks(input, source) {
-  const { tasks:selection, archived } = input;
-  if (typeof archived !== 'boolean' || !Array.isArray(selection) || !selection.length ||
+function readTaskSelection(data, selection, options) {
+  if (!Array.isArray(selection) || !selection.length ||
       selection.some(item => !item || typeof item.id !== 'string' || !Number.isSafeInteger(item.revision)) ||
       new Set(selection.map(item => item.id)).size !== selection.length) {
-    fail(400, '请提供需要归档或恢复的任务及其版本');
+    fail(400, '请提供所选任务及其版本');
   }
+  return selection.map(({id,revision}) => {
+    const task = taskIn(data, id, options);
+    if (task.revision !== revision) fail(409, '任务 ' + id + ' 已更新，请刷新后重试');
+    return task;
+  });
+}
+
+function changeSelectedTasks(selection, source, type, fieldsFor, options) {
   return change(next => {
-    const at = new Date().toISOString();
+    const tasks = readTaskSelection(next, selection, options);
     const history = [];
-    const tasks = selection.map(({ id, revision }) => {
-      const task = taskIn(next, id, { writable:true });
-      if (task.revision !== revision) fail(409, '有任务已更新，请刷新后重试');
-      if (Boolean(task.archivedAt) === archived) return task;
-      const changes = applyTaskFields(task, { archivedAt: archived ? at : '' });
-      history.push(recordHistory(next, task, source, archived ? 'archived' : 'restored', { changes }));
-      return task;
-    });
+    for (const task of tasks) {
+      const fields = fieldsFor(task);
+      if (!fields) continue;
+      const changes = applyTaskFields(task, fields);
+      if (changes.length) history.push(recordHistory(next, task, source, type, {changes}));
+    }
     return { tasks, history };
   });
 }
 
-function setTaskDeletion(id, { deleted, revision }, source) {
-  if (typeof deleted !== 'boolean' || !Number.isSafeInteger(revision)) {
-    fail(400, '请提供删除或恢复操作及任务版本');
-  }
-  return change(next => {
-    const task = taskIn(next, id);
-    if (task.revision !== revision) fail(409, '任务有更新，请刷新后重试');
-    if (Boolean(task.deletedAt) === deleted) return { task, history:[] };
-    const changes = applyTaskFields(task, { deletedAt: deleted ? new Date().toISOString() : '' });
-    const history = [recordHistory(next, task, source, deleted ? 'deleted' : 'undeleted', { changes })];
-    return { task, history };
-  });
+function setArchivedTasks({ tasks, archived }, source) {
+  if (typeof archived !== 'boolean') fail(400, '请选择归档或恢复操作');
+  const at = new Date().toISOString();
+  return changeSelectedTasks(tasks, source, archived ? 'archived' : 'restored',
+    task => Boolean(task.archivedAt) === archived ? null : {archivedAt:archived ? at : ''}, {writable:true});
+}
+
+function setSelectedStages({tasks,stage}, source) {
+  if (!STAGES.includes(stage)) fail(400, '请选择有效状态');
+  return changeSelectedTasks(tasks, source, 'updated', task => {
+    if (task.archivedAt) fail(409, '请先恢复已归档的任务');
+    return {stage};
+  }, {writable:true});
+}
+
+function setSelectedDeletion({tasks,deleted}, source) {
+  if (typeof deleted !== 'boolean') fail(400, '请选择删除或恢复操作');
+  const at = new Date().toISOString();
+  return changeSelectedTasks(tasks, source, deleted ? 'deleted' : 'undeleted',
+    task => Boolean(task.deletedAt) === deleted ? null : {deletedAt:deleted ? at : ''});
+}
+
+function setTaskDeletion(id, {deleted,revision}, source) {
+  const {tasks,history} = setSelectedDeletion({tasks:[{id,revision}],deleted}, source);
+  return {task:tasks[0],history};
 }
 
 function nextReviewNumber(data) {
   return data.nextReview ?? (Math.max(0, ...data.reviews.map(item => Number(item.id.slice(3)))) + 1);
 }
 
-function purgeTask(id, { revision }) {
-  if (!Number.isSafeInteger(revision)) fail(400, '请提供任务版本');
-  const detachedImages = change(next => {
-    const task = taskIn(next, id);
-    if (task.revision !== revision) fail(409, '任务有更新，请刷新后重试');
-    if (!task.deletedAt) fail(409, '只能彻底删除回收站里的任务');
+function purgeSelectedTasks(selection) {
+  const {ids,detachedImages} = change(next => {
+    const tasks = readTaskSelection(next, selection);
+    if (tasks.some(task => !task.deletedAt)) fail(409, '只能彻底删除回收站里的任务');
+    const ids = new Set(tasks.map(task => task.id));
 
-    const removedImages = new Set(next.comments.filter(comment => comment.taskId === id)
+    const removedImages = new Set(next.comments.filter(comment => ids.has(comment.taskId))
       .flatMap(comment => comment.images.map(image => image.url)));
-    next.tasks = next.tasks.filter(item => item.id !== id);
-    next.comments = next.comments.filter(comment => comment.taskId !== id);
+    next.tasks = next.tasks.filter(item => !ids.has(item.id));
+    next.comments = next.comments.filter(comment => !ids.has(comment.taskId));
     for (const comment of next.comments) {
-      comment.references = comment.references.filter(reference => reference !== id);
+      comment.references = comment.references.filter(reference => !ids.has(reference));
       for (const image of comment.images) removedImages.delete(image.url);
     }
     next.nextReview = nextReviewNumber(next);
-    next.reviews = next.reviews.filter(review => review.taskId !== id);
-    next.history = next.history.filter(entry => entry.taskId !== id);
-    return [...removedImages];
+    next.reviews = next.reviews.filter(review => !ids.has(review.taskId));
+    next.history = next.history.filter(entry => !ids.has(entry.taskId));
+    return {ids:[...ids],detachedImages:[...removedImages]};
   });
 
   let imageCleanupPending = false;
@@ -207,7 +250,12 @@ function purgeTask(id, { revision }) {
       console.warn('无法清理已删除任务的附件', asset[1], error.code);
     }
   }
-  return { id, imageCleanupPending };
+  return { ids, imageCleanupPending };
+}
+
+function purgeTask(id, {revision}) {
+  const {imageCleanupPending} = purgeSelectedTasks([{id,revision}]);
+  return {id,imageCleanupPending};
 }
 
 function previousFields(entry) {
@@ -425,6 +473,16 @@ async function handle(req, res) {
   }
   if (method === 'POST' && path === '/api/tasks/archive') {
     return json(res, setArchivedTasks(await readBody(req), sourceOf(req)));
+  }
+  if (method === 'POST' && path === '/api/tasks/stage') {
+    return json(res, setSelectedStages(await readBody(req), sourceOf(req)));
+  }
+  if (method === 'POST' && path === '/api/tasks/deletion') {
+    return json(res, setSelectedDeletion(await readBody(req), sourceOf(req)));
+  }
+  if (method === 'POST' && path === '/api/tasks/purge') {
+    const {tasks} = await readBody(req);
+    return json(res, purgeSelectedTasks(tasks));
   }
   if (method === 'POST' && path === '/api/tasks') {
     const fields = taskFields(await readBody(req));

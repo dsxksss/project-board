@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as HoverCard from '@radix-ui/react-hover-card';
 import {
-  Archive, ArchiveRestore, ArrowLeft, AtSign, Building2, Check, ChevronRight, ClipboardList, Copy,
+  Archive, ArchiveRestore, ArrowLeft, AtSign, Bell, Building2, Check, ChevronRight, ClipboardList, Columns3, Copy,
   FileText, History, ImagePlus, Inbox, Link2,
-  Pencil, Plus, Redo2, RefreshCw, Trash2, Undo2, X,
+  Layers, ListChecks, ListFilter, Pencil, Plus, Redo2, RefreshCw, Search, Settings2, Trash2, Undo2, X,
 } from 'lucide-react';
 import { Button } from './arc/button/button';
 import { Badge } from './arc/badge/badge';
@@ -29,15 +29,37 @@ import './arc/foundation.css';
 import './style.css';
 
 const LANES = [
-  { name:'待推进', stages:['待推进'], color:'slate' },
-  { name:'进行中', stages:['进行中'], color:'blue' },
-  { name:'待发布 / 部署', stages:['待发布','待部署'], color:'violet' },
-  { name:'待测试', stages:['待验收','待核对'], color:'testing' },
-  { name:'已完成', stages:['已完成'], color:'green' },
+  { id:'checking', name:'待核对', stages:['待核对'], color:'checking' },
+  { id:'backlog', name:'待推进', stages:['待推进'], color:'slate' },
+  { id:'in-progress', name:'进行中', stages:['进行中'], color:'blue' },
+  { id:'release', name:'待发布 / 部署', stages:['待发布','待部署'], color:'violet' },
+  { id:'testing', name:'待测试', stages:['待验收'], color:'testing' },
+  { id:'done', name:'已完成', stages:['已完成'], color:'green' },
 ];
+const LANE_STORAGE = 'project-board:shown-lanes';
+const GROUP_STORAGE = 'project-board:hidden-groups';
+const ALL_LANE_IDS = LANES.map(lane => lane.id);
+
+function loadShownLanes() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LANE_STORAGE));
+    if (Array.isArray(saved)) return ALL_LANE_IDS.filter(id => saved.includes(id));
+  } catch {}
+  return ALL_LANE_IDS;
+}
+
+function loadHiddenGroups() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GROUP_STORAGE));
+    if (Array.isArray(saved)) return new Set(saved.filter(name => typeof name === 'string'));
+  } catch {}
+  return new Set();
+}
+
 const PROJECT_COLORS = ['teal','sky','violet','amber','sky','orchid'];
 const MODES = [{value:'list', label:'列表'}, {value:'board', label:'看板'}, {value:'archive', label:'已归档'}, {value:'trash', label:'回收站'}];
 const REFRESH_STORAGE = 'project-board:auto-refresh';
+const REMINDER_DISMISSAL = 'project-board:reminders-dismissed';
 const REFRESH_OPTIONS = [
   {value:'15', label:'每 15 秒'}, {value:'30', label:'每 30 秒'},
   {value:'60', label:'每 1 分钟'}, {value:'300', label:'每 5 分钟'}, {value:'0', label:'关闭'},
@@ -53,9 +75,20 @@ function loadRefreshInterval() {
 }
 const ACTIVITY = [{value:'comments', label:'讨论'}, {value:'history', label:'操作历史'}];
 const PRIVATE = '私有化部署';
+const DATACORE_PROJECT = 'WeMol-DataCore';
+const DATACORE_RELEASE_GROUPS = ['稳定版', '新特性版本'];
 const PERSONAL_CUSTOMER = {value:'自己', label:'私人'};
 const customerValue = label => label === PERSONAL_CUSTOMER.label ? PERSONAL_CUSTOMER.value : label;
 const customerLabel = value => value === PERSONAL_CUSTOMER.value ? PERSONAL_CUSTOMER.label : value;
+const taskGroupName = task => task.customer ? PRIVATE + ' · ' + customerLabel(task.customer) : task.project;
+
+function groupTasksByProject(tasks, projects) {
+  const order = new Map(projects.map(([name], index) => [name, index]));
+  return [...Map.groupBy(tasks, taskGroupName)].sort(([a,left],[b,right]) =>
+    order.get(left[0].project) - order.get(right[0].project) || a.localeCompare(b, 'zh-CN', {numeric:true}));
+}
+
+const isActiveTask = task => !task.deletedAt && !task.archivedAt;
 const EMPTY_COMMENT = { text:'', mentions:[] };
 const ALL = '__all__';
 const asOptions = values => values.map(value => ({value,label:value}));
@@ -64,6 +97,13 @@ const stageLabel = stage => stage === '待验收' ? '待测试' : stage;
 const stageOptions = stages => stages.map(value => ({value,label:stageLabel(value)}));
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', dateStyle:'medium', timeStyle:'short'});
 const date = value => dateFormat.format(new Date(value));
+const boardDay = new Intl.DateTimeFormat('en', {
+  timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit',
+});
+function todayOnBoard(at = new Date()) {
+  const parts = Object.fromEntries(boardDay.formatToParts(at).map(({type, value}) => [type, value]));
+  return [parts.year, parts.month, parts.day].join('-');
+}
 const archiveDateFormat = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', dateStyle:'medium', timeStyle:'medium'});
 function archiveDate(value) {
   const at = new Date(value);
@@ -121,9 +161,40 @@ function IconButton({className = '', ...props}) {
   return <Button type="button" size="sm" variant="ghost" className={'icon-button ' + className} {...props}/>;
 }
 
-function TaskPreview({task, projects}) {
+const TASK_PREVIEW_WIDTH = 390;
+const TASK_PREVIEW_GAP = 12;
+
+function pointerPreviewPosition(pointer) {
+  if (!pointer?.trigger.isConnected) return null;
+  const {x,y,trigger} = pointer;
+  const rect = trigger.getBoundingClientRect();
+  const gap = TASK_PREVIEW_GAP;
+  const {clientWidth, clientHeight} = document.documentElement;
+  const width = Math.min(TASK_PREVIEW_WIDTH, clientWidth - gap * 2);
+  const leftSpace = x - gap * 2;
+  const rightSpace = clientWidth - x - gap * 2;
+  // Prefer the right unless the left keeps the card comfortably away from the viewport edge.
+  const openLeft = leftSpace >= width ? rightSpace < width + gap : rightSpace < width && leftSpace > rightSpace;
+  const preferredLeft = openLeft ? x - gap - width : x + gap;
+  const left = Math.max(gap, Math.min(preferredLeft, clientWidth - width - gap));
+  const topSpace = Math.max(0, y - gap * 2);
+  const bottomSpace = Math.max(0, clientHeight - y - gap * 2);
+  const side = bottomSpace >= Math.min(topSpace, 290) ? 'bottom' : 'top';
+  return {
+    side,
+    width,
+    alignOffset:left - rect.left,
+    sideOffset:side === 'bottom' ? y - rect.bottom + gap : rect.top - y + gap,
+    maxHeight:side === 'bottom' ? bottomSpace : topSpace,
+  };
+}
+
+function TaskPreview({task, projects, position}) {
   return <HoverCard.Portal>
-    <HoverCard.Content className="task-hover-card" side="bottom" align="start" sideOffset={6} collisionPadding={12} hideWhenDetached>
+    <HoverCard.Content className="task-hover-card" side={position?.side ?? 'bottom'} align="start"
+      alignOffset={position?.alignOffset ?? 0} sideOffset={position?.sideOffset ?? 6} collisionPadding={TASK_PREVIEW_GAP}
+      style={{width:position?.width ?? `min(${TASK_PREVIEW_WIDTH}px, calc(100vw - ${TASK_PREVIEW_GAP * 2}px))`,maxHeight:position?.maxHeight}}
+      hideWhenDetached>
       <div className="task-hover-heading">
         <span className="task-key">{task.id}</span>
         <StageBadge stage={task.stage}/>
@@ -144,21 +215,39 @@ function TaskPreview({task, projects}) {
 function TaskInteractions({task, config, previewEnabled, onMove, onCopy, onCopyRow, onDeletion, onPurge, children}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [position, setPosition] = useState(null);
+  const pointer = useRef(null);
   const blockPreview = useRef(false);
   const fromStatus = event => event.target instanceof Element && Boolean(event.target.closest('.list-stage-select'));
+  function trackPointer(event) {
+    if (event.pointerType !== 'touch' && !blockPreview.current) {
+      pointer.current = {x:event.clientX,y:event.clientY,trigger:event.currentTarget};
+    }
+  }
   function enterTask(event) {
     blockPreview.current = fromStatus(event);
-    if (blockPreview.current) event.preventDefault();
+    if (blockPreview.current) { event.preventDefault(); return; }
+    pointer.current = null;
+    if (event.type === 'pointerenter') {
+      trackPointer(event);
+      if (previewOpen) setPosition(pointerPreviewPosition(pointer.current));
+    }
+  }
+  function showPreview(open) {
+    const allowed = open && previewEnabled && !menuOpen && !blockPreview.current;
+    if (allowed) setPosition(pointerPreviewPosition(pointer.current));
+    setPreviewOpen(allowed);
   }
   function closePreview() {
     blockPreview.current = true;
     setPreviewOpen(false);
   }
   return <HoverCard.Root open={previewEnabled && previewOpen && !menuOpen} openDelay={280} closeDelay={155}
-    onOpenChange={open => setPreviewOpen(open && previewEnabled && !menuOpen && !blockPreview.current)}>
+    onOpenChange={showPreview}>
     <ContextMenu.Root onOpenChange={open => { setMenuOpen(open); if (open) closePreview(); }}>
       <ContextMenu.Trigger asChild>
         <HoverCard.Trigger asChild onPointerEnter={enterTask} onFocus={enterTask}
+          onPointerMove={event => { if (!previewOpen) trackPointer(event); }}
           onPointerOver={event => { if (fromStatus(event)) closePreview(); }}
           onPointerDown={closePreview} onDragStart={closePreview}>{children}</HoverCard.Trigger>
       </ContextMenu.Trigger>
@@ -198,12 +287,13 @@ function TaskInteractions({task, config, previewEnabled, onMove, onCopy, onCopyR
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
-    <TaskPreview task={task} projects={config.projects}/>
+    <TaskPreview task={task} projects={config.projects} position={position}/>
   </HoverCard.Root>;
 }
 
-function TaskCard({task, config, lane, dragStart, dragEnd, wrapTask}) {
-  return wrapTask(task, <a href={taskHref(task.id)} className="task-card" draggable
+function TaskCard({task, config, lane, dragStart, dragEnd, wrapTask, selection}) {
+  const selected = selection?.ids.has(task.id);
+  const card = wrapTask(task, <a href={taskHref(task.id)} className="task-card" draggable={!selection}
     onDragStart={event => dragStart(event, task)} onDragEnd={dragEnd}>
     <Card className="task-card-surface" title={titleOf(task)} leading={<>
       <div className="card-labels"><ProjectBadge project={task.project} projects={config.projects}/>
@@ -213,15 +303,21 @@ function TaskCard({task, config, lane, dragStart, dragEnd, wrapTask}) {
       <div className="card-foot"><span className="task-key">{task.id}</span>{task.topic && <Badge size="sm">{task.topic}</Badge>}</div>
     </Card>
   </a>);
+  if (!selection) return card;
+  return <div className="task-card-selection" data-selected={selected || undefined}>
+    <input type="checkbox" className="task-card-checkbox" aria-label={'选择 ' + titleOf(task)}
+      checked={selected} onChange={event => selection.set([task], event.target.checked ? [task.id] : [])}/>
+    {card}
+  </div>;
 }
 
-function Board({tasks, config, onNew, onMove, wrapTask}) {
+function Board({lanes, tasks, config, onNew, onMove, wrapTask, selection}) {
   const [over, setOver] = useState('');
   const drag = useRef(null);
-  return <ScrollArea label="任务看板" orientation="horizontal" viewportClassName="lane-scroll" wheelToHorizontal={false} fade={0}><div className="lanes">
-    {LANES.map(lane => {
+  return <ScrollArea label="任务看板" orientation="horizontal" viewportClassName="lane-scroll" wheelToHorizontal={false} fade={0}><div className="lanes" style={{'--lane-columns':lanes.length}}>
+    {lanes.map(lane => {
       const cards = tasks.filter(task => lane.stages.includes(task.stage));
-      return <section key={lane.name} aria-label={lane.name} className={'lane' + (over === lane.name ? ' drop-target' : '')}
+      return <section key={lane.id} aria-label={lane.name} className={'lane' + (over === lane.name ? ' drop-target' : '')}
         onDragOver={event => { if (drag.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(lane.name); } }}
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(''); }}
         onDrop={event => {
@@ -233,7 +329,7 @@ function Board({tasks, config, onNew, onMove, wrapTask}) {
         }}>
         <div className="lane-head"><span className={'stage-mark ' + lane.color}/><h2>{lane.name}</h2><span className="lane-count">{cards.length}</span></div>
         <div className="lane-cards">{cards.map(task =>
-          <TaskCard key={task.id} task={task} config={config} lane={lane} wrapTask={wrapTask} dragStart={(event, item) => {
+          <TaskCard key={task.id} task={task} config={config} lane={lane} wrapTask={wrapTask} selection={selection} dragStart={(event, item) => {
             drag.current = item;
             event.dataTransfer.effectAllowed = 'move';
             event.dataTransfer.setData('text/plain', item.id);
@@ -317,7 +413,7 @@ function ColumnWidthHandle({value, onChange}) {
     }}/>;
 }
 
-function ListGroup({name, items, config, collapsed, onToggle, columns, renderColumnControl, wrapTask, nested}) {
+function ListGroup({name, items, config, collapsed, onToggle, columns, renderColumnControl, wrapTask, nested, selection, children}) {
   const titleId = useId();
   const tableId = useId();
   const {project} = items[0];
@@ -336,9 +432,12 @@ function ListGroup({name, items, config, collapsed, onToggle, columns, renderCol
       </Button>
       <span className="task-group-count" aria-hidden="true">{items.length} 项任务</span>
     </Heading>
-    <div id={tableId} hidden={collapsed}>
-      <SortableDataTable className="task-list-table" rows={items} columns={columns} rowKey="id" primaryColumn="title"
-        renderColumnControl={renderColumnControl} getRowStyle={rowStyle} wrapRow={wrapTask} caption={name + '任务'} emptyMessage="暂无任务"/>
+    <div id={tableId} hidden={collapsed} className={children ? 'project-version-groups' : undefined}>
+      {children ?? <SortableDataTable className="task-list-table" rows={items} columns={columns} rowKey="id" primaryColumn="title"
+        renderColumnControl={renderColumnControl} getRowStyle={rowStyle} wrapRow={wrapTask} caption={name + '任务'} emptyMessage="暂无任务"
+        selectable={Boolean(selection)} selectedKeys={selection && items.filter(item => selection.ids.has(item.id)).map(item => item.id)}
+        onSelectionChange={keys => selection?.set(items, keys)} selectAllLabel={'全选 ' + name}
+        selectRowLabel={item => '选择 ' + titleOf(item)} showSelectionSummary={false}/>}
     </div>
   </section>;
 }
@@ -360,7 +459,7 @@ function ArchiveBatch({timestamp, count, collapsed, onToggle, children}) {
   </section>;
 }
 
-function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, display, changeTitleWidth, onMove, wrapTask}) {
+function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, display, changeTitleWidth, onMove, wrapTask, selection}) {
   const stages = useMemo(() => stageOptions(config.stages), [config.stages]);
   const columns = useMemo(() => LIST_COLUMNS.map(column => {
     if (column.key === 'title') return {...column,width:display.titleWidth + '%'};
@@ -374,16 +473,25 @@ function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, dis
   }
   if (!tasks.length) return <Empty icon={trash ? Trash2 : archived ? Archive : ClipboardList}
     title={trash ? '没有符合条件的已删除任务' : archived ? '没有符合条件的归档任务' : '没有符合条件的任务'}/>;
-  const order = new Map(config.projects.map(([name], index) => [name, index]));
   function renderProjects(items, batchKey = '') {
-    const groups = Map.groupBy(items, task => task.customer ? PRIVATE + ' · ' + customerLabel(task.customer) : task.project);
-    return [...groups].sort(([a,left],[b,right]) =>
-      order.get(left[0].project) - order.get(right[0].project) || a.localeCompare(b, 'zh-CN', {numeric:true}))
-      .map(([name, groupTasks]) => {
-        const key = batchKey ? batchKey + '/' + name : name;
-        return <ListGroup key={key} name={name} items={groupTasks} config={config} columns={columns} renderColumnControl={renderColumnControl}
-          collapsed={collapsedGroups.has(key)} onToggle={() => toggleGroup(key)} wrapTask={wrapTask} nested={Boolean(batchKey)}/>;
-      });
+    return groupTasksByProject(items, config.projects).map(([name, groupTasks]) => {
+      const key = batchKey ? batchKey + '/' + name : name;
+      const common = {config, columns, renderColumnControl, wrapTask, selection};
+      const releaseGroups = name === DATACORE_PROJECT && !archived && !trash
+        ? Map.groupBy(groupTasks, task => DATACORE_RELEASE_GROUPS.includes(task.topic) ? task.topic : '未分类')
+        : null;
+      const children = releaseGroups && DATACORE_RELEASE_GROUPS.some(group => releaseGroups.has(group))
+        ? [...DATACORE_RELEASE_GROUPS, '未分类'].filter(group => releaseGroups.has(group)).map(group => {
+            const groupKey = key + '/release/' + group;
+            return <ListGroup {...common} key={groupKey} name={group} items={releaseGroups.get(group)}
+              collapsed={collapsedGroups.has(groupKey)} onToggle={() => toggleGroup(groupKey)} nested/>;
+          })
+        : undefined;
+      return <ListGroup {...common} key={key} name={name} items={groupTasks}
+        collapsed={collapsedGroups.has(key)} onToggle={() => toggleGroup(key)} nested={Boolean(batchKey)}>
+        {children}
+      </ListGroup>;
+    });
   }
   const batches = archived ? [...Map.groupBy(tasks, task => Date.parse(task.archivedAt))] : [];
   const sortTime = timestamp => Number.isFinite(timestamp) ? timestamp : -Infinity;
@@ -417,6 +525,7 @@ function Modal({children, label, titleContent, onClose, className = '', overlayC
 function taskFormFields(form) {
   const fields = Object.fromEntries(new FormData(form));
   if (fields.customer) fields.customer = customerValue(fields.customer.trim());
+  fields.remindDaily = fields.remindDaily === 'on';
   return fields;
 }
 
@@ -425,6 +534,18 @@ function CustomerInput({customer, customers, ...inputProps}) {
   return <div>
     <Input {...inputProps} label="客户" name="customer" list={list} placeholder="留空则归到私人" maxLength={60} defaultValue={customerLabel(customer)}/>
     <datalist id={list}>{customers.map(value => <option key={value} value={customerLabel(value)}/>)}</datalist>
+  </div>;
+}
+
+function DueDateFields({task, form, disabled}) {
+  const [dueDate, setDueDate] = useState(task.dueDate || '');
+  return <div className="due-date-fields">
+    <Input type="date" label="截止日期" name="dueDate" form={form} value={dueDate} disabled={disabled}
+      onChange={event => setDueDate(event.target.value)}/>
+    <label className="reminder-toggle">
+      <input type="checkbox" name="remindDaily" form={form} defaultChecked={task.remindDaily === true} disabled={disabled || !dueDate}/>
+      每天在看板提醒
+    </label>
   </div>;
 }
 
@@ -454,6 +575,7 @@ function TaskForm({task, config, customers, onClose, onSaved}) {
         <Select label="产品" name="product" defaultValue={task.product || config.products[0]} options={asOptions(config.products)}/>
       </div>}
       <Input label="标签" name="topic" maxLength={32} defaultValue={task.topic}/>
+      <DueDateFields task={task} disabled={busy}/>
       <Textarea label="任务说明" name="description" rows={4} maxLength={12000} defaultValue={task.description}/>
       <Textarea label="依据" name="evidence" rows={2} maxLength={6000} defaultValue={task.evidence}/>
       {error && <Alert tone="danger" title={error}/>}
@@ -487,6 +609,142 @@ function Reviews({reviews, tasks, onDecision}) {
   </>;
 }
 
+const BATCH_OPERATIONS = {
+  stage: {label:'批量改状态',endpoint:'/tasks/stage'},
+  archive: {label:'批量归档',endpoint:'/tasks/archive',fields:{archived:true}},
+  unarchive: {label:'批量恢复归档',endpoint:'/tasks/archive',fields:{archived:false}},
+  trash: {label:'批量移入回收站',endpoint:'/tasks/deletion',fields:{deleted:true}},
+  restore: {label:'批量恢复任务',endpoint:'/tasks/deletion',fields:{deleted:false}},
+  purge: {label:'批量彻底删除',endpoint:'/tasks/purge'},
+};
+
+function BatchToolbar({visible, selected, selection, archived, trash, stages, disabled, onAction}) {
+  const ready = !disabled && selected.length > 0;
+  const completed = selected.filter(task => task.stage === '已完成');
+  const action = (type, items = selected, stage) => {
+    if (items.length) onAction({type,items,stage});
+  };
+  return <div className="batch-toolbar" role="group" aria-label="批量操作">
+    <span className="batch-count" role="status">已选 {selected.length} 项</span>
+    <Button type="button" size="sm" variant="secondary" disabled={disabled || !visible.length || selected.length === visible.length}
+      onClick={() => selection.set(visible, visible.map(task => task.id))}>全选当前筛选</Button>
+    <Button type="button" size="sm" variant="ghost" disabled={!ready} onClick={() => selection.set(visible, [])}>清空选择</Button>
+    <div className="batch-actions">
+      {trash ? <>
+        <Button type="button" size="sm" variant="secondary" disabled={!ready} onClick={() => action('restore')}><ArchiveRestore/>批量恢复</Button>
+        <Button type="button" size="sm" variant="danger" disabled={!ready} onClick={() => action('purge')}><Trash2/>批量彻底删除</Button>
+      </> : <>
+        {archived ? <Button type="button" size="sm" variant="secondary" disabled={!ready}
+          onClick={() => action('unarchive')}><ArchiveRestore/>批量恢复归档</Button> : <>
+          <div className="compact-select">
+            <Select label="批量改状态" value="" placeholder="批量改状态" disabled={!ready} options={stageOptions(stages)}
+              onValueChange={stage => action('stage', selected.filter(task => task.stage !== stage), stage)}/>
+          </div>
+          <Button type="button" size="sm" variant="secondary" disabled={disabled || !completed.length}
+            onClick={() => action('archive', completed)}><Archive/>归档已选完成项（{completed.length}）</Button>
+        </>}
+        <Button type="button" size="sm" variant="secondary" disabled={!ready}
+          onClick={() => action('trash')}><Trash2/>移入回收站</Button>
+      </>}
+    </div>
+  </div>;
+}
+
+function BatchConfirmation({batch, busy, onClose, onConfirm}) {
+  const {type,items,stage} = batch;
+  const target = '所选 ' + items.length + ' 项任务';
+  const message = {
+    stage:'将' + target + '改为「' + stageLabel(stage) + '」。',
+    archive:'将' + target + '中的这些已完成任务归档。',
+    unarchive:'将' + target + '恢复到列表和看板。',
+    trash:'将' + target + '移入回收站，可在回收站恢复。',
+    restore:'将' + target + '恢复到各自原来的视图。',
+    purge:'将永久删除' + target + '及其评论和操作历史。此操作无法撤销。',
+  }[type];
+  return <Modal label={BATCH_OPERATIONS[type].label} onClose={() => { if (!busy) onClose(); }}>
+    <p className="history-confirm-text">{message}</p>
+    <ul className="batch-task-list">{items.map(task => <li key={task.id}>{titleOf(task)}</li>)}</ul>
+    <div className="modal-actions">
+      <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>取消</Button>
+      <Button type="button" variant={type === 'purge' || type === 'trash' ? 'danger' : 'primary'}
+        loading={busy} onClick={onConfirm}>{type === 'purge' ? '确认彻底删除' : '确认'}</Button>
+    </div>
+  </Modal>;
+}
+
+function VisibilityOption({checked, onChange, children}) {
+  return <label className="visibility-option">
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)}/>{children}
+  </label>;
+}
+
+function VisibilityPanel({id, label, total, selected, showAll, hideAll, children}) {
+  return <div id={id} className="toolbar-panel toolbar-visibility" role="group" aria-label={label}>
+    {children}
+    <div className="visibility-actions">
+      <Button type="button" variant="ghost" size="sm" disabled={selected === total} onClick={showAll}>全选</Button>
+      <Button type="button" variant="ghost" size="sm" disabled={!selected} onClick={hideAll}>清空</Button>
+    </div>
+  </div>;
+}
+
+function DeadlineCountdown({task, today}) {
+  const dateNumber = date => Date.parse(date) / 86400000;
+  const due = dateNumber(task.dueDate);
+  const now = dateNumber(today);
+  const start = task.dueDateSetAt ? dateNumber(todayOnBoard(new Date(task.dueDateSetAt))) : due - 7;
+  const days = due - now;
+  const elapsed = days <= 0 ? 100 : Math.max(0, Math.round((1 - days / Math.max(1, due - start)) * 100));
+  const label = days < 0 ? '已逾期 ' + (-days) + ' 天' : days === 0 ? '今日截止' : '剩余 ' + days + ' 天';
+  return <div className="deadline-countdown" data-urgent={days <= 0 || undefined}>
+    <div className="deadline-caption">
+      <strong>{label}</strong>
+      <time dateTime={task.dueDate}>{task.dueDate} 截止</time>
+    </div>
+    <div className="deadline-progress" role="progressbar" aria-label="截止日期时间进度"
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={elapsed} aria-valuetext={label}
+      title="红色为已用时间，绿色为剩余时间" style={{'--elapsed':elapsed + '%'}}/>
+  </div>;
+}
+
+function DueReminders({tasks}) {
+  const listId = useId();
+  const titleId = useId();
+  const [today, setToday] = useState(todayOnBoard);
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(REMINDER_DISMISSAL); } catch { return null; }
+  });
+  useEffect(() => {
+    const update = () => setToday(todayOnBoard());
+    const interval = setInterval(update, 60000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, []);
+  const reminderKey = today + JSON.stringify(tasks.map(task => [task.id, task.dueDate]));
+  const collapsed = dismissed === reminderKey;
+  function toggle() {
+    const next = collapsed ? '' : reminderKey;
+    setDismissed(next);
+    try { localStorage.setItem(REMINDER_DISMISSAL, next); } catch {}
+  }
+  return <section className="surface reminder-panel" aria-labelledby={titleId}>
+    <div className="reminder-head">
+      <h2 id={titleId}><Bell aria-hidden="true"/>今日提醒 <Badge size="sm">{tasks.length}</Badge></h2>
+      <Button type="button" size="sm" variant="ghost" aria-controls={listId} aria-expanded={!collapsed}
+        onClick={toggle}>{collapsed ? '查看提醒' : '今天收起'}</Button>
+    </div>
+    <ul id={listId} className="reminder-list" hidden={collapsed}>
+      {tasks.map(task => <li key={task.id}>
+        <a href={taskHref(task.id)}>{titleOf(task)}</a>
+        <DeadlineCountdown task={task} today={today}/>
+      </li>)}
+    </ul>
+  </section>;
+}
+
 function App() {
   const route = useRoute();
   const [config, setConfig] = useState(null);
@@ -498,6 +756,26 @@ function App() {
   const [scope, setScope] = useState({project:'', customer:''});
   const [stage, setStage] = useState('');
   const [mode, setMode] = useState('list');
+  const [shownLaneIds, setShownLaneIds] = useState(loadShownLanes);
+  const [hiddenGroups, setHiddenGroups] = useState(loadHiddenGroups);
+  const lanes = LANES.filter(lane => shownLaneIds.includes(lane.id));
+  const shownStages = new Set(lanes.flatMap(lane => lane.stages));
+  const [toolbarPanel, setToolbarPanel] = useState(null);
+  const [searchText, setSearchText] = useState('');
+  const searchPanelId = useId();
+  const searchButton = useRef(null);
+  const searchInput = useRef(null);
+  const filterPanelId = useId();
+  const settingsPanelId = useId();
+  const lanesPanelId = useId();
+  const groupsPanelId = useId();
+  const lanesButton = useRef(null);
+  const groupsButton = useRef(null);
+  const filterButton = useRef(null);
+  const settingsButton = useRef(null);
+  const [selectedIds, setSelectedIds] = useState(null);
+  const [batch, setBatch] = useState(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [listDisplay, setListDisplay] = useState(loadListDisplay);
   const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
   const [form, setForm] = useState(null);
@@ -556,7 +834,7 @@ function App() {
   useEffect(() => {
     try { localStorage.setItem(REFRESH_STORAGE, refreshInterval); } catch {}
   }, [refreshInterval]);
-  const refreshPaused = Boolean(route.taskId || form || archiveSelection || deleteTarget || copyFallback);
+  const refreshPaused = Boolean(route.taskId || form || archiveSelection || deleteTarget || copyFallback || batch);
   useEffect(() => {
     if (!config || refreshPaused || refreshInterval === '0') return;
     const tick = () => {
@@ -572,6 +850,12 @@ function App() {
   useEffect(() => {
     try { localStorage.setItem(LIST_STORAGE, JSON.stringify(listDisplay)); } catch {}
   }, [listDisplay]);
+  useEffect(() => {
+    try { localStorage.setItem(LANE_STORAGE, JSON.stringify(shownLaneIds)); } catch {}
+  }, [shownLaneIds]);
+  useEffect(() => {
+    try { localStorage.setItem(GROUP_STORAGE, JSON.stringify([...hiddenGroups])); } catch {}
+  }, [hiddenGroups]);
   useEffect(() => {
     if (!config || route.taskId) return;
     refresh().catch(failure => notify(failure.message));
@@ -597,10 +881,30 @@ function App() {
   const archiveView = mode === 'archive';
   const trashView = mode === 'trash';
   const inactiveView = archiveView || trashView;
-  const visible = tasks.filter(task => (trashView ? Boolean(task.deletedAt) : !task.deletedAt && Boolean(task.archivedAt) === archiveView)
+  const reminders = useMemo(() => tasks
+    .filter(task => isActiveTask(task) && task.stage !== '已完成' && task.dueDate && task.remindDaily === true)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id)), [tasks]);
+  const groups = useMemo(() => config ? groupTasksByProject(tasks.filter(isActiveTask), config.projects) : [], [tasks, config]);
+  const shownGroupCount = groups.filter(([name]) => !hiddenGroups.has(name)).length;
+  const activeFilters = [scope.project, scope.customer && customerLabel(scope.customer), !inactiveView && stage && stageLabel(stage)].filter(Boolean);
+  const syncStatus = sync.failed ? '刷新失败' : sync.at > 0 ? '更新于 ' + refreshTime.format(sync.at) : '';
+  const searchQuery = searchText.trim().toLowerCase();
+  const visible = tasks.filter(task => (trashView ? Boolean(task.deletedAt) : archiveView ? !task.deletedAt && Boolean(task.archivedAt) : isActiveTask(task))
     && (!scope.project || task.project === scope.project) && (!scope.customer || customerValue(task.customer) === scope.customer)
-    && (inactiveView || !stage || task.stage === stage));
+    && (inactiveView || !stage || task.stage === stage)
+    && (inactiveView || (shownStages.has(task.stage) && !hiddenGroups.has(taskGroupName(task))))
+    && (!searchQuery || [task.id, titleOf(task), task.project, task.customer, task.topic, task.description]
+      .join(' ').toLowerCase().includes(searchQuery)));
   const completed = inactiveView ? [] : visible.filter(task => task.stage === '已完成');
+  const selected = selectedIds ? visible.filter(task => selectedIds.has(task.id)) : [];
+  const selection = selectedIds && {ids:selectedIds, set:(items, keys) => setSelectedIds(previous => {
+    if (!previous) return previous;
+    const next = new Set(previous);
+    for (const task of items) next.delete(task.id);
+    for (const id of keys) next.add(id);
+    return next;
+  })};
+  useEffect(() => setSelectedIds(previous => previous && new Set()), [mode, scope, stage, searchQuery, shownLaneIds, hiddenGroups]);
 
   async function withHistoryWrite(operation, reversing = false) {
     const activity = historyActivity.current;
@@ -734,16 +1038,48 @@ function App() {
     }
   }
 
+  function removePurgedTasks(ids) {
+    const purged = new Set(ids);
+    setTasks(previous => previous.filter(item => !purged.has(item.id)));
+    setDetail(previous => purged.has(previous?.task?.id) ? null : previous);
+    const remaining = actions => actions.map(action => action.filter(entry => !purged.has(entry.taskId))).filter(action => action.length);
+    setBoardHistory(previous => ({undo:remaining(previous.undo),redo:remaining(previous.redo)}));
+  }
+
+  async function applyBatch() {
+    if (!batch || batchBusy || historyActivity.current.writes) return;
+    const {type,items,stage} = batch;
+    const {label,endpoint,fields} = BATCH_OPERATIONS[type];
+    const payload = { ...fields, tasks:items.map(({id,revision}) => ({id,revision})) };
+    if (type === 'stage') payload.stage = stage;
+    setBatchBusy(true);
+    try {
+      await withHistoryWrite(async () => {
+        const result = await api(endpoint, 'POST', payload);
+        if (type === 'purge') removePurgedTasks(result.ids);
+        else {
+          const updated = new Map(result.tasks.map(task => [task.id,task]));
+          setTasks(previous => previous.map(task => updated.get(task.id) || task));
+          if (result.history.length) setBoardHistory(previous => ({undo:[...previous.undo,result.history],redo:[]}));
+        }
+        notify(label + '完成，共 ' + items.length + ' 项' + (result.imageCleanupPending ? '，部分图片文件需要清理' : ''));
+      }, true);
+      setSelectedIds(previous => previous && new Set());
+    } catch (failure) { notify(failure.message); }
+    finally {
+      setBatch(null);
+      setBatchBusy(false);
+      refresh().catch(() => {});
+    }
+  }
+
   async function purgeTask(task) {
     if (deletionBusy) return;
     setDeletionBusy(true);
     try {
       const {imageCleanupPending} = await withHistoryWrite(async () => {
         const result = await api('/tasks/' + task.id, 'DELETE', {revision:task.revision});
-        setTasks(previous => previous.filter(item => item.id !== task.id));
-        setDetail(previous => previous?.task?.id === task.id ? null : previous);
-        const removeEntries = actions => actions.map(action => action.filter(entry => entry.taskId !== task.id)).filter(action => action.length);
-        setBoardHistory(previous => ({undo:removeEntries(previous.undo),redo:removeEntries(previous.redo)}));
+        removePurgedTasks([result.id]);
         return result;
       }, true);
       if (location.hash.split('/')[2] === task.id) closeDetail();
@@ -789,7 +1125,7 @@ function App() {
   }
   function wrapTask(task, trigger) {
     return <TaskInteractions key={task.id} task={task} config={config} onMove={moveTask} onDeletion={requestDeletion} onPurge={setDeleteTarget}
-      previewEnabled={!refreshPaused}
+      previewEnabled={!refreshPaused && !selection}
       onCopy={item => copyTaskText(new URL(taskHref(item.id), location.href).href, '任务链接')}
       onCopyRow={item => copyTaskText(taskRowText(item), '整行内容', true)}>
       {trigger}
@@ -841,44 +1177,127 @@ function App() {
           catch (failure) { notify(failure.message); }
         }}/>
         : <>
-          <div className="board-toolbar" role="group" aria-label="任务筛选与视图">
-            <SegmentedControl label="展示方式" value={mode} options={MODES} onValueChange={setMode}/>
-            <div className="toolbar-divider"/>
-            <div className="board-history-controls" role="group" aria-label="本页任务修改">
-              <Button variant="secondary" size="sm" type="button" disabled={historyBusy || !boardHistory.undo.length}
-                title="撤销本页上一次任务修改" onClick={() => reverseBoardAction('undo')}><Undo2/>撤销</Button>
-              <Button variant="secondary" size="sm" type="button" disabled={historyBusy || !boardHistory.redo.length}
-                title="重做本页刚撤销的修改" onClick={() => reverseBoardAction('redo')}><Redo2/>重做</Button>
-            </div>
-            <div className="compact-select"><Select label="项目筛选" value={scope.project || ALL} options={withAll('全部项目',config.projects.map(([name])=>name))}
-              onValueChange={value => setScope({project:value === ALL ? '' : value, customer:''})}/></div>
-            <div className="compact-select"><Select label="客户筛选" value={scope.customer || ALL} options={[{value:ALL,label:'全部客户'}, ...customers.map(value => ({value,label:customerLabel(value)}))]}
-              onValueChange={value => setScope({project:value === ALL ? scope.project : PRIVATE, customer:value === ALL ? '' : value})}/></div>
-            {!inactiveView && <div className="compact-select stage-filter"><Select label="状态筛选" value={stage || ALL} options={[{value:ALL,label:'全部状态'}, ...stageOptions(config.stages)]}
-              onValueChange={value => setStage(value === ALL ? '' : value)}/></div>}
-            {completed.length > 0 && <Button variant="secondary" size="sm" type="button" className="archive-action"
-              onClick={() => setArchiveSelection(completed)} disabled={archiveBusy}><Archive/>归档已完成</Button>}
-            {mode !== 'board' && <>
-              <div className={'compact-select' + (inactiveView ? ' stage-filter' : '')}>
-                <Select label="列表显示大小" value={listDisplay.size} options={LIST_SIZES}
-                  onValueChange={size => setListDisplay(previous => ({...previous,size}))}/>
+          <div className="board-toolbar" role="group" aria-label="任务筛选与视图" onKeyDown={event => {
+            if (event.key !== 'Escape' || event.defaultPrevented || !toolbarPanel) return;
+            setToolbarPanel(null);
+            ({filters:filterButton, settings:settingsButton, search:searchButton, lanes:lanesButton, groups:groupsButton})[toolbarPanel].current?.focus();
+          }}>
+            <div className="toolbar-main">
+              <div className="toolbar-start">
+                <SegmentedControl className="toolbar-mode-switch" label="展示方式" value={mode} options={MODES} onValueChange={next => {
+                  setMode(next);
+                  if ((next === 'archive' || next === 'trash') && ['lanes','groups'].includes(toolbarPanel)) setToolbarPanel(null);
+                }}/>
+                <div className="toolbar-actions">
+                  <Button type="button" size="sm" variant="secondary" aria-pressed={Boolean(selection)}
+                    disabled={!selection && !visible.length} onClick={() => setSelectedIds(previous => previous ? null : new Set())}>
+                    <ListChecks/>{selection ? '退出多选' : '多选'}
+                  </Button>
+                  <div className="toolbar-icons" role="group" aria-label="本页任务修改">
+                    <IconButton aria-label="撤销" title="撤销本页上一次任务修改" disabled={historyBusy || !boardHistory.undo.length}
+                      onClick={() => reverseBoardAction('undo')}><Undo2/></IconButton>
+                    <IconButton aria-label="重做" title="重做本页刚撤销的修改" disabled={historyBusy || !boardHistory.redo.length}
+                      onClick={() => reverseBoardAction('redo')}><Redo2/></IconButton>
+                  </div>
+                  <div className="toolbar-icons" role="group" aria-label="刷新与设置">
+                    <IconButton aria-label="刷新" title={syncStatus || '立即刷新'} disabled={historyBusy}
+                      onClick={() => refresh().catch(failure => notify(failure.message))}><RefreshCw/></IconButton>
+                    <IconButton ref={settingsButton} aria-label="显示设置" title="显示设置" className="toolbar-toggle"
+                      aria-expanded={toolbarPanel === 'settings'} aria-controls={settingsPanelId}
+                      onClick={() => setToolbarPanel(current => current === 'settings' ? null : 'settings')}><Settings2/></IconButton>
+                  </div>
+                </div>
               </div>
-              {(listDisplay.size !== LIST_DEFAULTS.size || listDisplay.titleWidth !== LIST_DEFAULTS.titleWidth) &&
-                <Button variant="ghost" size="sm" className="list-display-reset" type="button" onClick={() => setListDisplay(LIST_DEFAULTS)}>重置显示</Button>}
-            </>}
-            <div className="refresh-controls" role="group" aria-label="数据刷新">
-              <Button variant="secondary" size="sm" type="button" disabled={historyBusy}
-                onClick={() => refresh().catch(failure => notify(failure.message))}><RefreshCw/>刷新</Button>
-              <div className="compact-select">
-                <Select label="自动刷新" value={refreshInterval} options={REFRESH_OPTIONS}
-                  renderValue={label => '自动刷新 · ' + label} onValueChange={setRefreshInterval}/>
+              <div className="toolbar-controls" role="group" aria-label="搜索和筛选">
+                <div className="toolbar-search">
+                  {toolbarPanel === 'search' && <div id={searchPanelId} className="toolbar-search-input" role="search" aria-label="任务搜索">
+                    <Input ref={searchInput} label="搜索任务" type="search" autoFocus autoComplete="off"
+                      placeholder="任务编号、标题或说明" value={searchText} onChange={event => setSearchText(event.target.value)}/>
+                    {searchText && <IconButton className="toolbar-search-clear" aria-label="清除关键词" title="清除关键词"
+                      onClick={() => { setSearchText(''); searchInput.current?.focus(); }}><X/></IconButton>}
+                  </div>}
+                  <IconButton ref={searchButton} variant="secondary" aria-label="搜索任务" title={searchQuery ? '当前搜索 · ' + searchText.trim() : '搜索任务'}
+                    className="toolbar-toggle toolbar-search-toggle" data-search-active={Boolean(searchQuery) || undefined}
+                    aria-expanded={toolbarPanel === 'search'} aria-controls={searchPanelId}
+                    onClick={() => setToolbarPanel(current => current === 'search' ? null : 'search')}><Search/></IconButton>
+                </div>
+                <Button ref={filterButton} variant="secondary" size="sm" type="button" className="toolbar-toggle"
+                  aria-expanded={toolbarPanel === 'filters'} aria-controls={filterPanelId}
+                  title={activeFilters.length ? '当前筛选 · ' + activeFilters.join(' / ') : '筛选项目、客户和状态'}
+                  onClick={() => setToolbarPanel(current => current === 'filters' ? null : 'filters')}>
+                  <ListFilter/>筛选{activeFilters.length > 0 && <span className="toolbar-filter-count">{activeFilters.length}</span>}
+                </Button>
+                {!inactiveView && <Button ref={lanesButton} variant="secondary" size="sm" type="button" className="toolbar-toggle"
+                  aria-expanded={toolbarPanel === 'lanes'} aria-controls={lanesPanelId}
+                  onClick={() => setToolbarPanel(current => current === 'lanes' ? null : 'lanes')}>
+                  <Columns3/>{mode === 'board' ? '显示列' : '显示状态'}
+                  {lanes.length < LANES.length && <span className="toolbar-filter-count">{lanes.length}/{LANES.length}</span>}
+                </Button>}
+                {!inactiveView && <Button ref={groupsButton} variant="secondary" size="sm" type="button" className="toolbar-toggle"
+                  aria-expanded={toolbarPanel === 'groups'} aria-controls={groupsPanelId} disabled={!groups.length}
+                  onClick={() => setToolbarPanel(current => current === 'groups' ? null : 'groups')}>
+                  <Layers/>显示分组
+                  {shownGroupCount < groups.length && <span className="toolbar-filter-count">{shownGroupCount}/{groups.length}</span>}
+                </Button>}
+                <span className="result-count" role="status" title={trashView ? '回收站不会自动清理' : undefined}>
+                  {searchQuery ? '找到 ' : ''}{visible.length} 项任务
+                </span>
               </div>
-              <span className="refresh-status">{sync.failed ? '刷新失败' : sync.at > 0 ? '更新于 ' + refreshTime.format(sync.at) : ''}</span>
             </div>
-            <span className="result-count">{visible.length} 项任务{trashView && ' · 不自动清理'}</span>
+            {toolbarPanel === 'filters' && <div id={filterPanelId} className="toolbar-panel" role="group" aria-label="筛选任务">
+              <div className="toolbar-field"><Select label="项目筛选" value={scope.project || ALL}
+                options={withAll('全部项目',config.projects.map(([name])=>name))}
+                onValueChange={value => setScope({project:value === ALL ? '' : value, customer:''})}/></div>
+              <div className="toolbar-field"><Select label="客户筛选" value={scope.customer || ALL}
+                options={[{value:ALL,label:'全部客户'}, ...customers.map(value => ({value,label:customerLabel(value)}))]}
+                onValueChange={value => setScope({project:value === ALL ? scope.project : PRIVATE, customer:value === ALL ? '' : value})}/></div>
+              {!inactiveView && <div className="toolbar-field"><Select label="状态筛选" value={stage || ALL}
+                options={[{value:ALL,label:'全部状态'}, ...stageOptions(config.stages)]}
+                onValueChange={value => setStage(value === ALL ? '' : value)}/></div>}
+              {activeFilters.length > 0 && <Button type="button" size="sm" variant="ghost"
+                onClick={() => { setScope({project:'',customer:''}); if (!inactiveView) setStage(''); }}>清空筛选</Button>}
+            </div>}
+            {toolbarPanel === 'lanes' && <VisibilityPanel id={lanesPanelId} label="选择要显示的任务状态"
+              total={LANES.length} selected={lanes.length} showAll={() => setShownLaneIds(ALL_LANE_IDS)} hideAll={() => setShownLaneIds([])}>
+              {LANES.map(lane => <VisibilityOption key={lane.id} checked={shownLaneIds.includes(lane.id)} onChange={checked =>
+                setShownLaneIds(current => checked ? [...current,lane.id] : current.filter(id => id !== lane.id))}>
+                <span className={'stage-mark ' + lane.color} aria-hidden="true"/>{lane.name}
+              </VisibilityOption>)}
+            </VisibilityPanel>}
+            {toolbarPanel === 'groups' && <VisibilityPanel id={groupsPanelId} label="选择要显示的项目分组"
+              total={groups.length} selected={shownGroupCount} showAll={() => setHiddenGroups(new Set())}
+              hideAll={() => setHiddenGroups(current => new Set([...current, ...groups.map(([name]) => name)]))}>
+              {groups.map(([name, items]) => <VisibilityOption key={name} checked={!hiddenGroups.has(name)} onChange={checked =>
+                setHiddenGroups(current => {
+                  const next = new Set(current);
+                  if (checked) next.delete(name); else next.add(name);
+                  return next;
+                })}>
+                <ProjectBadge project={items[0].project} projects={config.projects} label={name}/>
+              </VisibilityOption>)}
+            </VisibilityPanel>}
+            {toolbarPanel === 'settings' && <div id={settingsPanelId} className="toolbar-panel" role="group" aria-label="显示与刷新设置">
+              {mode !== 'board' && <div className="toolbar-field"><Select label="列表显示大小" value={listDisplay.size} options={LIST_SIZES}
+                onValueChange={size => setListDisplay(previous => ({...previous,size}))}/></div>}
+              <div className="toolbar-field"><Select label="自动刷新" value={refreshInterval}
+                options={REFRESH_OPTIONS} onValueChange={setRefreshInterval}/></div>
+              {mode !== 'board' && (listDisplay.size !== LIST_DEFAULTS.size || listDisplay.titleWidth !== LIST_DEFAULTS.titleWidth) &&
+                <Button variant="ghost" size="sm" type="button" onClick={() => setListDisplay(LIST_DEFAULTS)}>重置显示</Button>}
+              {!selection && completed.length > 0 && <Button variant="secondary" size="sm" type="button"
+                onClick={() => { setToolbarPanel(null); setArchiveSelection(completed); }} disabled={archiveBusy}><Archive/>归档已完成</Button>}
+              <span className="refresh-status">{syncStatus}{trashView && ' · 回收站不会自动清理'}</span>
+            </div>}
+            {selection && <BatchToolbar visible={visible} selected={selected} selection={selection} archived={archiveView}
+              trash={trashView} stages={config.stages} disabled={historyBusy || batchBusy} onAction={setBatch}/>}
           </div>
-          {mode === 'board' ? <Board tasks={visible} config={config} onNew={newTask} onMove={moveTask} wrapTask={wrapTask}/> :
-            <List tasks={visible} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask}
+          {!inactiveView && reminders.length > 0 && <DueReminders tasks={reminders}/>}
+          {!inactiveView && !lanes.length ? <Empty icon={Columns3} title="未选择要显示的状态">
+            <Button type="button" size="sm" variant="secondary" onClick={() => setShownLaneIds(ALL_LANE_IDS)}>显示全部状态</Button>
+          </Empty> : !inactiveView && groups.length > 0 && !shownGroupCount ? <Empty icon={Layers} title="未选择要显示的分组">
+            <Button type="button" size="sm" variant="secondary" onClick={() => setHiddenGroups(new Set())}>显示全部分组</Button>
+          </Empty> : mode === 'board' ? <Board lanes={lanes} tasks={visible} config={config} onNew={newTask} onMove={moveTask} wrapTask={wrapTask}
+            selection={selection}/> :
+            <List tasks={visible} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
               changeTitleWidth={titleWidth => setListDisplay(previous => previous.titleWidth === titleWidth ? previous : {...previous,titleWidth})}
               collapsedGroups={collapsedGroups} toggleGroup={name=>setCollapsedGroups(previous=>{
               const next = new Set(previous);
@@ -931,6 +1350,7 @@ function App() {
         <Button type="button" loading={archiveBusy} onClick={() => changeArchive(archiveSelection,true)}>确认归档</Button>
       </div>
     </Modal>}
+    {batch && <BatchConfirmation batch={batch} busy={batchBusy} onClose={() => setBatch(null)} onConfirm={applyBatch}/>}
     {deleteTarget && <Modal label={deleteTarget.deletedAt ? '彻底删除任务' : '删除任务'}
       onClose={() => { if (!deletionBusy) setDeleteTarget(null); }}>
       <p className="history-confirm-text">{deleteTarget.deletedAt
@@ -1056,7 +1476,7 @@ function CommentBody({comment, tasks, preview}) {
     </div>;
 }
 
-const FIELD_NAMES = {title:'任务名称', project:'项目', stage:'状态', customer:'客户', product:'产品', topic:'标签', description:'任务说明', evidence:'依据', archivedAt:'归档时间', deletedAt:'删除时间'};
+const FIELD_NAMES = {title:'任务名称', project:'项目', stage:'状态', customer:'客户', product:'产品', topic:'标签', description:'任务说明', evidence:'依据', dueDate:'截止日期', remindDaily:'每日提醒', archivedAt:'归档时间', deletedAt:'删除时间'};
 const HISTORY_NAMES = {created:'创建任务', updated:'修改任务', comment:'发表评论', comment_deleted:'删除评论', review_suggested:'提交审阅建议',
   review_accepted:'采纳审阅建议', review_dismissed:'忽略审阅建议', archived:'归档任务', restored:'恢复归档任务', deleted:'删除任务', undeleted:'从回收站恢复', undo:'撤销操作'};
 const canRedo = entry => entry?.type === 'undo' && entry.reversal !== 'redo';
@@ -1072,6 +1492,7 @@ function historyTitle(entry) {
 function changeLabel(field, value) {
   if (field === 'archivedAt') return value ? archiveDate(value) : '未归档';
   if (field === 'deletedAt') return value ? archiveDate(value) : '未删除';
+  if (field === 'remindDaily') return value === true ? '开启' : '关闭';
   return (field === 'stage' ? stageLabel(value) : value) || '（空）';
 }
 
@@ -1267,6 +1688,7 @@ function TaskDetail({detail, route, tasks, config, edit, editor, customers, move
                 options={asOptions(config.products)}/>
             </>}
             <Input {...fieldProps} label="标签" name="topic" maxLength={32} defaultValue={editor.task.topic}/>
+            <DueDateFields {...fieldProps} task={editor.task}/>
           </div> : <dl><div><dt>状态</dt><dd className="compact-select"><Select label="更新任务状态" value={task.stage} disabled={moving || Boolean(task.archivedAt || task.deletedAt)}
             options={stageOptions(config.stages)} onValueChange={async value => {
               setMoving(true); await move(task,value); setMoving(false);
@@ -1275,6 +1697,8 @@ function TaskDetail({detail, route, tasks, config, edit, editor, customers, move
             {task.customer && <div><dt>客户</dt><dd>{customerLabel(task.customer)}</dd></div>}
             {task.product && <div><dt>产品</dt><dd>{task.product}</dd></div>}
             {task.topic && <div><dt>标签</dt><dd><Badge size="sm">{task.topic}</Badge></dd></div>}
+            {task.dueDate && <div><dt>截止日期</dt><dd><time dateTime={task.dueDate}>{task.dueDate}</time></dd></div>}
+            {task.remindDaily && <div><dt>提醒</dt><dd>每天在看板提醒</dd></div>}
             {task.archivedAt && <div><dt>归档时间</dt><dd><time dateTime={task.archivedAt}>{archiveDate(task.archivedAt)}</time></dd></div>}
             {task.deletedAt && <div><dt>删除时间</dt><dd><time dateTime={task.deletedAt}>{archiveDate(task.deletedAt)}</time></dd></div>}
             <div><dt>最近更新</dt><dd><time dateTime={task.updated}>{date(task.updated)}</time></dd></div>

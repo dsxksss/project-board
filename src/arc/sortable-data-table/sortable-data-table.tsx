@@ -41,6 +41,9 @@ export type SortableDataTableProps<T extends Record<string, unknown>> = {
   selectedKeys?: string[];
   defaultSelectedKeys?: string[];
   onSelectionChange?: (keys: string[]) => void;
+  selectAllLabel?: string;
+  selectRowLabel?: (row: T) => string;
+  showSelectionSummary?: boolean;
   /** Noun for the count line, as in "6 projects". */
   itemName?: { one: string; other: string };
 };
@@ -129,7 +132,7 @@ function SelectBox({ checked, mixed = false, label, nav, reduced, onToggle, inpu
   </label>;
 }
 
-export function SortableDataTable<T extends Record<string, unknown>>({ rows, columns, rowKey, caption = "Data table", className, primaryColumn = columns[0]?.key, getRowStyle, wrapRow, renderColumnControl, emptyMessage = "No rows to show", defaultSort, onSortChange, selectable = false, selectedKeys, defaultSelectedKeys, onSelectionChange, itemName = { one: "row", other: "rows" } }: SortableDataTableProps<T>) {
+export function SortableDataTable<T extends Record<string, unknown>>({ rows, columns, rowKey, caption = "Data table", className, primaryColumn = columns[0]?.key, getRowStyle, wrapRow, renderColumnControl, emptyMessage = "No rows to show", defaultSort, onSortChange, selectable = false, selectedKeys, defaultSelectedKeys, onSelectionChange, selectAllLabel = "Select all rows", selectRowLabel, showSelectionSummary = true, itemName = { one: "row", other: "rows" } }: SortableDataTableProps<T>) {
   const reduced = useReducedMotion() ?? false;
   const tableRef = useRef<HTMLTableElement>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -283,7 +286,7 @@ export function SortableDataTable<T extends Record<string, unknown>>({ rows, col
           {columns.map((column, index) => <col key={column.key} style={{ width: column.width !== undefined ? (typeof column.width === "number" ? `${column.width}px` : column.width) : widths && index > 0 ? `${widths[column.key]}%` : undefined }} />)}
         </colgroup>
         <thead role="rowgroup"><tr role="row">
-          {selectable ? <th scope="col" role="columnheader" className={styles.selectCell}><SelectBox inputRef={selectAllRef} checked={allSelected} mixed={selectedCount > 0 && !allSelected} label="Select all rows" nav="head" reduced={reduced} onToggle={() => commit(allSelected ? new Set() : new Set(keys))} /></th> : null}
+          {selectable ? <th scope="col" role="columnheader" className={styles.selectCell}><SelectBox inputRef={selectAllRef} checked={allSelected} mixed={selectedCount > 0 && !allSelected} label={selectAllLabel} nav="head" reduced={reduced} onToggle={() => commit(allSelected ? new Set() : new Set(keys))} /></th> : null}
           {columns.map(column => {
             const active = sort?.key === column.key;
             const sortable = column.sortable !== false;
@@ -299,14 +302,14 @@ export function SortableDataTable<T extends Record<string, unknown>>({ rows, col
           const key = keys[index]!;
           const selected = selectable && selection.has(key);
           const element = <motion.tr key={key} role="row" style={getRowStyle?.(row)} layout={reduced ? false : "position"} layoutDependency={order} transition={motionTokens.spring.smooth} data-selected={selected || undefined} onClick={event => onRowClick(event, key)} onMouseDown={event => { if (selectable && event.shiftKey) event.preventDefault(); }}>
-            {selectable ? <td role="cell" className={styles.selectCell}><SelectBox checked={selected} label={`Select ${String(row[columns[0]?.key as string] ?? key)}`} nav="row" reduced={reduced} onToggle={extend => toggleRow(key, extend)} /></td> : null}
+            {selectable ? <td role="cell" className={styles.selectCell}><SelectBox checked={selected} label={selectRowLabel?.(row) ?? `Select ${String(row[columns[0]?.key as string] ?? key)}`} nav="row" reduced={reduced} onToggle={extend => toggleRow(key, extend)} /></td> : null}
             {columns.map(column => <td key={column.key} role="cell" data-key={column.key} data-label={column.label} data-primary={column.key === primaryColumn || undefined} data-sorted={sort?.key === column.key || undefined} data-numeric={numeric.has(column.key) || undefined}>{column.render ? column.render(row[column.key], row, index) : String(row[column.key] ?? "–")}</td>)}
           </motion.tr>;
           return wrapRow ? wrapRow(row, element) : element;
         }) : <tr role="row"><td role="cell" className={styles.empty} colSpan={columns.length + (selectable ? 1 : 0)}>{emptyMessage}</td></tr>}</tbody>
       </table>
     </div>
-    {selectable ? <div className={styles.footer}>
+    {selectable && showSelectionSummary ? <div className={styles.footer}>
       <span className={styles.srOnly}>{shownCount} {noun}</span>
       <span className={styles.count} data-active={selectedCount > 0 || undefined} aria-hidden="true">
         <Swap className={styles.number} value={String(shownCount)} direction={countDirection} reduced={reduced} />

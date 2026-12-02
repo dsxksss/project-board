@@ -19,6 +19,7 @@ node board.mjs review list
 node board.mjs review suggest <编号> --stage 状态 --cause 理由 --evidence 依据
 
 task add / update 也支持 --topic、--description、--evidence、--project、--customer、--product。
+用 --due-date YYYY-MM-DD 设置截止日期，--remind-daily true 或 false 设置看板内的每日提醒。
 私有化部署任务需要 --product。新建时省略 --customer，或将客户清空，归到“自己”。--ref 和 --image 可重复。可用 @任务编号 在评论中插入引用。
 本机默认连接 http://127.0.0.1:4389。设置 BOARD_PROFILE 指向私有连接配置文件可连接线上看板。
 BOARD_URL 支持 HTTPS 或本机 HTTP。鉴权配置仅通过 HTTPS 发送。`;
@@ -64,7 +65,7 @@ async function request(path, method = 'GET', payload) {
   return result;
 }
 
-const taskOptions = ['title','project','stage','description','topic','evidence','customer','product'];
+const taskOptions = ['title','project','stage','description','topic','evidence','customer','product','due-date','remind-daily'];
 const commands = new Map([
   ['config', [0, []]],
   ['task list', [0, ['project','customer','stage','q','archive']]],
@@ -79,6 +80,16 @@ const commands = new Map([
   ['review list', [0, []]],
   ['review suggest', [1, ['stage','cause','evidence']]],
 ]);
+
+function taskPayload(values) {
+  const {'due-date': dueDate, 'remind-daily': remindDaily, ...fields} = values;
+  if (dueDate !== undefined) fields.dueDate = dueDate;
+  if (remindDaily !== undefined) {
+    if (!['true', 'false'].includes(remindDaily)) throw new Error('--remind-daily 必须为 true 或 false');
+    fields.remindDaily = remindDaily === 'true';
+  }
+  return fields;
+}
 
 async function taskRevision(path, specified) {
   if (specified === undefined) return (await request(path)).task.revision;
@@ -130,12 +141,12 @@ async function main(args) {
       result = await request(path + '/history/' + eventId + '/undo', 'POST', { revision: Number(values.revision) });
       break;
     }
-    case 'task add': result = await request(path, 'POST', values); break;
+    case 'task add': result = await request(path, 'POST', taskPayload(values)); break;
     case 'task update': {
       const { revision: specified, ...updates } = values;
       if (!Object.keys(updates).length) throw new Error('请指定要更新的字段');
       const revision = await taskRevision(path, specified);
-      result = await request(path, 'PATCH', { ...updates, revision });
+      result = await request(path, 'PATCH', { ...taskPayload(updates), revision });
       break;
     }
     case 'comment add': {
