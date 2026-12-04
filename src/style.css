@@ -207,9 +207,21 @@ h1 { font-size: clamp(27px, 2.35vw, 36px); line-height: 1.25; font-weight: 750; 
 }
 .task-grip svg { width: 15px; height: 15px; }
 .task-grip:hover, .task-grip:focus-visible { color: var(--foreground); background: var(--surface-raised); opacity: 1; }
-.lanes[data-dragging], .lanes[data-dragging] .task-grip { cursor: grabbing; }
-.lanes[data-dragging] .task-card { pointer-events: none; }
-body:has(.lanes[data-dragging]) .task-hover-card { visibility: hidden; pointer-events: none; }
+.lanes:is([data-dragging], [data-pointer-drag]), .lanes:is([data-dragging], [data-pointer-drag]) .task-grip { cursor: grabbing; }
+.lanes:is([data-dragging], [data-pointer-drag]) .task-card { pointer-events: none; }
+body:has(.lanes:is([data-dragging], [data-pointer-drag])) .task-hover-card { visibility: hidden; pointer-events: none; }
+.lanes[data-pointer-drag] { user-select: none; }
+.lanes[data-pointer-drag] :is(.lane-task, .lane-add) {
+  transition: translate 140ms cubic-bezier(.2,.75,.35,1);
+}
+.lane-task[data-pointer-lifted] { visibility: hidden; }
+.lane-pointer-landing { position: absolute; inset: 0 8px auto; pointer-events: none; }
+.task-drag-position { position: fixed; inset: 0 auto auto 0; z-index: 12; pointer-events: none; will-change: transform; }
+.task-drag-position .task-drag-overlay { display: block; transform: rotate(1.8deg) scale(1.02); transform-origin: center; }
+@media (prefers-reduced-motion: reduce) {
+  .lanes[data-pointer-drag] :is(.lane-task, .lane-add) { transition: none; }
+  .task-drag-position .task-drag-overlay { transform: none; }
+}
 .lane-landing {
   box-sizing: border-box;
   display: grid;
@@ -249,7 +261,7 @@ body:has(.lanes[data-dragging]) .task-hover-card { visibility: hidden; pointer-e
 .stage-mark.testing { background: color-mix(in srgb, var(--stage-testing-color) 52%, white); }
 .stage-mark.green { background: #abeac7; }
 .lane-count { margin-left: auto; background: var(--surface-raised); border-radius: 6px; color: var(--text-secondary); font-size: 12px; min-width: 24px; padding: 2px 6px; text-align: center; font-variant-numeric: tabular-nums; }
-.lane-cards { position: relative; display: grid; gap: 8px; padding: 0 8px 10px; }
+.lane-cards { position: relative; display: grid; gap: 8px; padding: 0 8px calc(10px + var(--drag-room, 0px)); }
 .task-card h3 { color: var(--foreground); font-weight: 650; font-size: 15px; line-height: 1.45; text-wrap: wrap; overflow-wrap: anywhere; }
 .card-labels, .card-foot, .card-customer { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .card-foot { justify-content: space-between; }

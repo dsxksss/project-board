@@ -1370,8 +1370,7 @@ function App() {
             <Button type="button" size="sm" variant="secondary" onClick={() => setHiddenGroups(new Set())}>显示全部分组</Button>
           </Empty> : mode === 'board' ? <Kanban lanes={lanes} tasks={visible} allTasks={tasks} onNew={newTask} onMove={moveTask}
             selection={selection} titleOf={titleOf}
-            renderTask={(task,lane)=><TaskCard task={task} lane={lane} config={config} wrapTask={wrapTask} selection={selection}/>}
-            renderCard={(task,lane)=><TaskCardContents task={task} lane={lane} config={config}/>}/> :
+            renderTask={(task,lane)=><TaskCard task={task} lane={lane} config={config} wrapTask={wrapTask} selection={selection}/>}/> :
             <List tasks={visible} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
               changeTitleWidth={titleWidth => setListDisplay(previous => previous.titleWidth === titleWidth ? previous : {...previous,titleWidth})}
               collapsedGroups={collapsedGroups} toggleGroup={name=>setCollapsedGroups(previous=>{
