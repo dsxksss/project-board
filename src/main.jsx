@@ -1255,7 +1255,7 @@ function App() {
                 <span className="result-count" role="status" title={trashView ? '回收站不会自动清理' : undefined}>
                   {searchQuery ? '找到 ' : ''}{visible.length} 项任务
                 </span>
-                {!inactiveView && <Button type="button" size="sm" aria-haspopup="dialog" onClick={() => newTask(stage || '待推进')}>
+                {!inactiveView && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog" onClick={() => newTask(stage || '待推进')}>
                   <Plus aria-hidden="true"/>新建任务
                 </Button>}
               </div>
