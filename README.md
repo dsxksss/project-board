@@ -5,7 +5,7 @@
 ## 用 Agent 一句话开始
 
 ```text
-请打开 https://github.com/dsxksss/project-board，按 README 下载本地安装包并安装 $local-project-board 技能，在这台电脑上启动推进台，验证网页和 CLI 可用后打开看板，并告诉我如何创建第一条任务。
+请打开 https://github.com/dsxksss/project-board，按 README 下载本地安装包并安装 $local-project-board 技能，在这台电脑上启动推进台，验证网页和 CLI 可用后打开看板，并告诉我如何创建第一个项目和给任务添加标签。
 ```
 
 ## 用 Agent 管理看板
@@ -57,6 +57,8 @@ npm start
 
 ## 网页操作
 
+- **新建项目和任务**。在列表或看板右上角点「新建项目」，输入名称并保存。页面会筛选到新项目，随后点「新建任务」即可添加第一条任务。表单默认带入当前筛选的项目和状态，可按需修改。
+- **任务标签**。新建或编辑任务时，输入标签后按回车或点「添加」。多个标签可用逗号分隔，已添加的标签可点 × 移除。每条任务最多 12 个标签，每个最多 32 字。搜索支持标签关键词。
 - **列表与看板**。默认显示深色分组列表。在「筛选」中选择项目、客户和状态。列表支持折叠分组、调整列宽，并可在「显示设置」中调整行高。看板支持拖动任务和通过「添加任务」新建。在看板点「显示列」，或在列表点「显示状态」，可勾选要看的状态。「显示分组」按项目和私有化部署客户多选。活动列表中的 `WeMol-DataCore` 项目会将标签为「稳定版」或「新特性版本」的任务分成可独立折叠的子组，其他任务归到「未分类」。列表和看板共用状态与分组选择，设置保存在当前浏览器。「待核对」与「待测试」各有独立的列。「待发布 / 部署」列包含待发布和待部署。网页将原有状态值 `待验收` 显示为「待测试」，CLI 沿用该状态值。
 - **搜索任务**。点击工具栏的搜索图标，输入任务编号、标题或说明中的关键词。搜索可与筛选一起使用，也适用于已归档任务和回收站。
 - **预览与快速操作**。鼠标悬停任务时，可在指针附近查看概要，预览会根据可用空间切换方向。右键可打开详情、修改状态、复制整行或链接。整行复制包含任务名称、完整说明和状态。
@@ -85,10 +87,12 @@ node board.mjs --help
 
 ```powershell
 node board.mjs task update DC-105 --stage 待验收 --revision 0
-node board.mjs task add --project WeMol-DataCore --title '整理试用反馈'
+node board.mjs task add --project WeMol-DataCore --title '整理试用反馈' --tag '需求' --tag '待复核'
 node board.mjs task update DC-105 --due-date 2027-01-15 --remind-daily true --revision 0
 node board.mjs comment add DC-105 --text '请对照相关任务' --ref DC-102 --author Codex
 ```
+
+`config` 会列出网页创建的项目，CLI 可直接使用其名称。每个标签使用一次 `--tag`。更新时，`--tag` 会替换整组标签，单独传 `--tag ''` 可清空标签。`--topic` 更新首个标签，其余标签保留。
 
 `task list` 默认读取活动任务。`--archive archived` 读取已归档任务，`--archive all` 同时读取两类。`--deleted only` 读取回收站，`--deleted all` 将回收站纳入查询。私有化部署新增任务需提供 `--product`，省略客户时分到「自己」。
 
@@ -104,7 +108,7 @@ Windows 的 `board-online.ps1` 会优先读取 `BOARD_PROFILE`，也支持 Codex
 
 ## 数据与部署
 
-服务默认把任务、审阅建议和评论保存到 `data/board.json`，图片保存到 `data/images/`。备份或迁移时停止服务并复制整份数据目录。可以通过 `BOARD_DATA_DIR` 配置其他目录。
+服务默认把网页创建的项目、任务、审阅建议和评论保存到 `data/board.json`，图片保存到 `data/images/`。备份或迁移时停止服务并复制整份数据目录。可以通过 `BOARD_DATA_DIR` 配置其他目录。
 
 `deploy/` 提供 Linux 的 systemd、Nginx 和 HTTPS 证书续期配置。该模板使用回环后端和独立的读写账号，证书、实际域名或 IP、鉴权文件和运行数据需要由部署方配置。模板中的 `@BOARD_IP@` 用部署地址替换。后端只在本机监听，公开入口由 Nginx 提供。
 
