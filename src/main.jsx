@@ -4,7 +4,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as HoverCard from '@radix-ui/react-hover-card';
 import {
   Archive, ArchiveRestore, ArrowLeft, AtSign, Bell, Building2, Check, ChevronRight, ClipboardList, Columns3, Copy,
-  FileText, History, ImagePlus, Inbox, Link2, MessageSquare,
+  FileText, FolderPlus, History, ImagePlus, Inbox, Link2, MessageSquare,
   Layers, ListChecks, ListFilter, Pencil, Plus, Redo2, RefreshCw, Search, Settings2, Trash2, Undo2, X,
 } from 'lucide-react';
 import { Button } from './arc/button/button';
@@ -57,6 +57,7 @@ function loadHiddenGroups() {
 }
 
 const PROJECT_COLORS = ['teal','sky','violet','amber','sky','orchid'];
+const colorForProject = (project, projects) => PROJECT_COLORS[projects.findIndex(([name]) => name === project) % PROJECT_COLORS.length];
 const MODES = [{value:'list', label:'列表'}, {value:'board', label:'看板'}, {value:'archive', label:'已归档'}, {value:'trash', label:'回收站'}];
 const REFRESH_STORAGE = 'project-board:auto-refresh';
 const REMINDER_DISMISSAL = 'project-board:reminders-dismissed';
@@ -111,6 +112,7 @@ function archiveDate(value) {
 }
 const taskHref = id => '#/task/' + id;
 const reviewHref = '#/reviews';
+const taskTags = task => task.tags ?? (task.topic ? [task.topic] : []);
 const titleOf = task => task.product && !task.title.startsWith('[' + task.product + ']')
   ? '[' + task.product + '] ' + task.title : task.title;
 
@@ -148,8 +150,7 @@ function useRoute() {
 }
 
 function ProjectBadge({project, projects, label = project}) {
-  const index = projects.findIndex(([name]) => name === project);
-  return <Badge className="project-chip" color={PROJECT_COLORS[index]} dot size="sm">{label}</Badge>;
+  return <Badge className="project-chip" color={colorForProject(project, projects)} dot size="sm">{label}</Badge>;
 }
 
 function StageBadge({stage}) {
@@ -203,7 +204,7 @@ function TaskPreview({task, projects, position}) {
       <div className="task-hover-meta">
         <ProjectBadge project={task.project} projects={projects}/>
         {task.customer && <span>{customerLabel(task.customer)}</span>}
-        {task.topic && <Badge size="sm">{task.topic}</Badge>}
+        <TaskTags task={task}/>
         {task.archivedAt && <span>归档于 <time dateTime={task.archivedAt}>{archiveDate(task.archivedAt)}</time></span>}
       </div>
       <p className="task-hover-description">{task.description?.trim() || '暂无任务说明'}</p>
@@ -300,7 +301,7 @@ function TaskCard({task, config, lane, dragStart, dragEnd, wrapTask, selection})
         {lane.stages.length > 1 && <StageBadge stage={task.stage}/>}</div>
     </>}>
       {task.customer && <div className="card-customer"><Building2/>{customerLabel(task.customer)}</div>}
-      <div className="card-foot"><span className="task-key">{task.id}</span>{task.topic && <Badge size="sm">{task.topic}</Badge>}</div>
+      <div className="card-foot"><span className="task-key">{task.id}</span><TaskTags task={task}/></div>
     </Card>
   </a>);
   if (!selection) return card;
@@ -423,11 +424,11 @@ function ListGroup({name, items, config, collapsed, onToggle, columns, renderCol
   const titleId = useId();
   const tableId = useId();
   const {project} = items[0];
-  const projectColor = PROJECT_COLORS[config.projects.findIndex(([value])=>value===project)];
+  const projectColor = colorForProject(project, config.projects);
   const Heading = nested ? 'h3' : 'h2';
   function rowStyle(task) {
     if (!projectColor) return undefined;
-    const shade = Array.from(task.topic || '').reduce((sum, character)=>(sum+character.codePointAt(0))%4,0);
+    const shade = Array.from(taskTags(task)[0] || '').reduce((sum, character)=>(sum+character.codePointAt(0))%4,0);
     return {'--task-row-fill':`color-mix(in oklab, var(--tone-${projectColor}) ${19+shade*7}%, var(--surface))`};
   }
   return <section className="surface task-group" aria-labelledby={titleId}>
@@ -484,7 +485,7 @@ function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, dis
       const key = batchKey ? batchKey + '/' + name : name;
       const common = {config, columns, renderColumnControl, wrapTask, selection};
       const releaseGroups = name === DATACORE_PROJECT && !archived && !trash
-        ? Map.groupBy(groupTasks, task => DATACORE_RELEASE_GROUPS.includes(task.topic) ? task.topic : '未分类')
+        ? Map.groupBy(groupTasks, task => taskTags(task).find(tag => DATACORE_RELEASE_GROUPS.includes(tag)) ?? '未分类')
         : null;
       const children = releaseGroups && DATACORE_RELEASE_GROUPS.some(group => releaseGroups.has(group))
         ? [...DATACORE_RELEASE_GROUPS, '未分类'].filter(group => releaseGroups.has(group)).map(group => {
@@ -532,6 +533,7 @@ function taskFormFields(form) {
   const fields = Object.fromEntries(new FormData(form));
   if (fields.customer) fields.customer = customerValue(fields.customer.trim());
   fields.remindDaily = fields.remindDaily === 'on';
+  fields.tags = JSON.parse(fields.tags);
   return fields;
 }
 
@@ -540,6 +542,46 @@ function CustomerInput({customer, customers, ...inputProps}) {
   return <div>
     <Input {...inputProps} label="客户" name="customer" list={list} placeholder="留空则归到私人" maxLength={60} defaultValue={customerLabel(customer)}/>
     <datalist id={list}>{customers.map(value => <option key={value} value={customerLabel(value)}/>)}</datalist>
+  </div>;
+}
+
+function TaskTags({task}) {
+  const tags = taskTags(task);
+  return tags.length > 0 && <span className="task-tags">
+    {tags.map(tag => <Badge key={tag} title={tag} size="sm">{tag}</Badge>)}
+  </span>;
+}
+
+function TaskTagsField({task, form, disabled}) {
+  const [tags, setTags] = useState(() => taskTags(task));
+  const [draft, setDraft] = useState('');
+  const next = [...new Set([...tags, ...draft.split(/[,，、]/).map(tag => tag.trim()).filter(Boolean)])];
+  const error = next.length > 12 ? '最多可添加 12 个标签'
+    : next.some(tag => tag.length > 32) ? '每个标签最多 32 字' : '';
+  function addTags() {
+    if (error) return;
+    setTags(next);
+    setDraft('');
+  }
+  return <div className="task-tags-field">
+    <input type="hidden" name="tags" form={form} value={JSON.stringify(next)}/>
+    <div className="task-tag-entry">
+      <Input label="标签" placeholder="输入标签后按回车，多个可用逗号分隔" value={draft} disabled={disabled}
+        error={error} onChange={event => setDraft(event.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          addTags();
+        }}/>
+      <Button variant="secondary" type="button" aria-label="添加标签" disabled={disabled || !draft.trim() || !!error}
+        onClick={addTags}>添加</Button>
+    </div>
+    {tags.length > 0 && <div className="task-tags">
+      {tags.map(tag => <span key={tag} className="task-tag-editable">
+        <span className="task-tag-name" title={tag}>{tag}</span>
+        <button type="button" aria-label={'移除标签 ' + tag} disabled={disabled}
+          onClick={() => setTags(previous => previous.filter(item => item !== tag))}><X aria-hidden="true"/></button>
+      </span>)}
+    </div>}
   </div>;
 }
 
@@ -553,6 +595,34 @@ function DueDateFields({task, form, disabled}) {
       每天在看板提醒
     </label>
   </div>;
+}
+
+function ProjectForm({onClose, onSaved}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function save(event) {
+    event.preventDefault();
+    if (busy) return;
+    const name = new FormData(event.currentTarget).get('name');
+    setBusy(true);
+    setError('');
+    try {
+      onSaved(await api('/projects', 'POST', {name}));
+    } catch (failure) {
+      setError(failure.message);
+      setBusy(false);
+    }
+  }
+  return <Modal label="新建项目" onClose={() => { if (!busy) onClose(); }}>
+    <form className="task-form" onSubmit={save}>
+      <Input label="项目名称" name="name" maxLength={60} autoFocus required disabled={busy}/>
+      {error && <Alert tone="danger" title={error}/>}
+      <div className="modal-actions">
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>取消</Button>
+        <Button type="submit" loading={busy}>创建项目</Button>
+      </div>
+    </form>
+  </Modal>;
 }
 
 function TaskForm({task, config, customers, onClose, onSaved}) {
@@ -580,7 +650,7 @@ function TaskForm({task, config, customers, onClose, onSaved}) {
         <CustomerInput customer={task.customer} customers={customers}/>
         <Select label="产品" name="product" defaultValue={task.product || config.products[0]} options={asOptions(config.products)}/>
       </div>}
-      <Input label="标签" name="topic" maxLength={32} defaultValue={task.topic}/>
+      <TaskTagsField task={task} disabled={busy}/>
       <DueDateFields task={task} disabled={busy}/>
       <Textarea label="任务说明" name="description" rows={4} maxLength={12000} defaultValue={task.description}/>
       <Textarea label="依据" name="evidence" rows={2} maxLength={6000} defaultValue={task.evidence}/>
@@ -785,6 +855,7 @@ function App() {
   const [listDisplay, setListDisplay] = useState(loadListDisplay);
   const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
   const [form, setForm] = useState(null);
+  const [creatingProject, setCreatingProject] = useState(false);
   const [copyFallback, setCopyFallback] = useState(null);
   const copyInput = useRef(null);
   const [boardHistory, setBoardHistory] = useState({undo:[], redo:[]});
@@ -812,8 +883,9 @@ function App() {
     const version = ++refreshVersion.current;
     refreshRequests.current++;
     try {
-      const [list, audit] = await Promise.all([api('/tasks?archive=all&deleted=all'), api('/reviews')]);
+      const [list, audit, choices] = await Promise.all([api('/tasks?archive=all&deleted=all'), api('/reviews'), api('/config')]);
       if (version !== refreshVersion.current) return;
+      setConfig(choices);
       setTasks(list.tasks);
       setReviews(audit.reviews);
       setSync({at:Date.now(), failed:false});
@@ -833,14 +905,14 @@ function App() {
   }
   async function start() {
     setError('');
-    try { const choices = await api('/config'); await refresh(); setConfig(choices); }
+    try { await refresh(); }
     catch (failure) { setError(failure.message || '连接失败'); }
   }
   useEffect(() => { start(); }, []);
   useEffect(() => {
     try { localStorage.setItem(REFRESH_STORAGE, refreshInterval); } catch {}
   }, [refreshInterval]);
-  const refreshPaused = Boolean(route.taskId || form || archiveSelection || deleteTarget || copyFallback || batch);
+  const refreshPaused = Boolean(route.taskId || form || creatingProject || archiveSelection || deleteTarget || copyFallback || batch);
   useEffect(() => {
     if (!config || refreshPaused || refreshInterval === '0') return;
     const tick = () => {
@@ -899,7 +971,7 @@ function App() {
     && (!scope.project || task.project === scope.project) && (!scope.customer || customerValue(task.customer) === scope.customer)
     && (inactiveView || !stage || task.stage === stage)
     && (inactiveView || (shownStages.has(task.stage) && !hiddenGroups.has(taskGroupName(task))))
-    && (!searchQuery || [task.id, titleOf(task), task.project, task.customer, task.topic, task.description]
+    && (!searchQuery || [task.id, titleOf(task), task.project, task.customer, ...taskTags(task), task.description]
       .join(' ').toLowerCase().includes(searchQuery)));
   const completed = inactiveView ? [] : visible.filter(task => task.stage === '已完成');
   const selected = selectedIds ? visible.filter(task => selectedIds.has(task.id)) : [];
@@ -1255,9 +1327,14 @@ function App() {
                 <span className="result-count" role="status" title={trashView ? '回收站不会自动清理' : undefined}>
                   {searchQuery ? '找到 ' : ''}{visible.length} 项任务
                 </span>
-                {!inactiveView && <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog" onClick={() => newTask(stage || '待推进')}>
-                  <Plus aria-hidden="true"/>新建任务
-                </Button>}
+                {!inactiveView && <>
+                  <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog" onClick={() => setCreatingProject(true)}>
+                    <FolderPlus aria-hidden="true"/>新建项目
+                  </Button>
+                  <Button type="button" size="sm" variant="secondary" aria-haspopup="dialog" onClick={() => newTask(stage || '待推进')}>
+                    <Plus aria-hidden="true"/>新建任务
+                  </Button>
+                </>}
               </div>
             </div>
             {toolbarPanel === 'filters' && <div id={filterPanelId} className="toolbar-panel" role="group" aria-label="筛选任务">
@@ -1342,6 +1419,17 @@ function App() {
             refreshDetail(comment.taskId).catch(failure => notify(failure.message));
           }} onRemoveComment={removeComment} onUndo={reverseTaskHistory} historyBusy={historyBusy}/> : <p className="loading" role="status">正在加载任务…</p>}
     </Modal>}
+    {creatingProject && <ProjectForm onClose={() => setCreatingProject(false)} onSaved={({name, config:choices}) => {
+      refreshVersion.current++;
+      setConfig(choices);
+      setScope({project:name, customer:''});
+      setStage('');
+      setSearchText('');
+      setSelectedIds(null);
+      setToolbarPanel('filters');
+      setCreatingProject(false);
+      notify('项目已创建');
+    }}/>}
     {form && config && <TaskForm task={form} config={config} customers={customers} onClose={() => setForm(null)} onSaved={item => {
       refreshVersion.current++;
       setForm(null);
@@ -1493,7 +1581,7 @@ function CommentBody({comment, tasks, preview}) {
     </div>;
 }
 
-const FIELD_NAMES = {title:'任务名称', project:'项目', stage:'状态', customer:'客户', product:'产品', topic:'标签', description:'任务说明', evidence:'依据', dueDate:'截止日期', remindDaily:'每日提醒', archivedAt:'归档时间', deletedAt:'删除时间'};
+const FIELD_NAMES = {title:'任务名称', project:'项目', stage:'状态', customer:'客户', product:'产品', topic:'标签', tags:'标签', description:'任务说明', evidence:'依据', dueDate:'截止日期', remindDaily:'每日提醒', archivedAt:'归档时间', deletedAt:'删除时间'};
 const HISTORY_NAMES = {created:'创建任务', updated:'修改任务', comment:'发表评论', comment_deleted:'删除评论', review_suggested:'提交审阅建议',
   review_accepted:'采纳审阅建议', review_dismissed:'忽略审阅建议', archived:'归档任务', restored:'恢复归档任务', deleted:'删除任务', undeleted:'从回收站恢复', undo:'撤销操作'};
 const canRedo = entry => entry?.type === 'undo' && entry.reversal !== 'redo';
@@ -1510,6 +1598,7 @@ function changeLabel(field, value) {
   if (field === 'archivedAt') return value ? archiveDate(value) : '未归档';
   if (field === 'deletedAt') return value ? archiveDate(value) : '未删除';
   if (field === 'remindDaily') return value === true ? '开启' : '关闭';
+  if (field === 'tags') return value?.join('、') || '（空）';
   return (field === 'stage' ? stageLabel(value) : value) || '（空）';
 }
 
@@ -1704,7 +1793,7 @@ function TaskDetail({detail, route, tasks, config, edit, editor, customers, move
               <Select {...fieldProps} label="产品" name="product" defaultValue={editor.task.product || config.products[0]}
                 options={asOptions(config.products)}/>
             </>}
-            <Input {...fieldProps} label="标签" name="topic" maxLength={32} defaultValue={editor.task.topic}/>
+            <TaskTagsField {...fieldProps} task={editor.task}/>
             <DueDateFields {...fieldProps} task={editor.task}/>
           </div> : <dl><div><dt>状态</dt><dd className="compact-select"><Select label="更新任务状态" value={task.stage} disabled={moving || Boolean(task.archivedAt || task.deletedAt)}
             options={stageOptions(config.stages)} onValueChange={async value => {
@@ -1713,7 +1802,7 @@ function TaskDetail({detail, route, tasks, config, edit, editor, customers, move
             <div><dt>项目</dt><dd>{task.project}</dd></div>
             {task.customer && <div><dt>客户</dt><dd>{customerLabel(task.customer)}</dd></div>}
             {task.product && <div><dt>产品</dt><dd>{task.product}</dd></div>}
-            {task.topic && <div><dt>标签</dt><dd><Badge size="sm">{task.topic}</Badge></dd></div>}
+            {taskTags(task).length > 0 && <div><dt>标签</dt><dd><TaskTags task={task}/></dd></div>}
             {task.dueDate && <div><dt>截止日期</dt><dd><time dateTime={task.dueDate}>{task.dueDate}</time></dd></div>}
             {task.remindDaily && <div><dt>提醒</dt><dd>每天在看板提醒</dd></div>}
             {task.archivedAt && <div><dt>归档时间</dt><dd><time dateTime={task.archivedAt}>{archiveDate(task.archivedAt)}</time></dd></div>}

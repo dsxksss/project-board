@@ -18,7 +18,8 @@ node board.mjs comment add <编号> [--text 评论] [--ref 其他任务编号] [
 node board.mjs review list
 node board.mjs review suggest <编号> --stage 状态 --cause 理由 --evidence 依据
 
-task add / update 也支持 --topic、--description、--evidence、--project、--customer、--product。
+task add / update 支持重复使用 --tag 设置多个标签，单独传 --tag "" 可清空标签。
+--topic 可更新首个标签，保留其他标签。也支持 --description、--evidence、--project、--customer、--product。
 用 --due-date YYYY-MM-DD 设置截止日期，--remind-daily true 或 false 设置看板内的每日提醒。
 私有化部署任务需要 --product。新建时省略 --customer，或将客户清空，归到“自己”。--ref 和 --image 可重复。可用 @任务编号 在评论中插入引用。
 本机默认连接 http://127.0.0.1:4389。设置 BOARD_PROFILE 指向私有连接配置文件可连接线上看板。
@@ -65,7 +66,7 @@ async function request(path, method = 'GET', payload) {
   return result;
 }
 
-const taskOptions = ['title','project','stage','description','topic','evidence','customer','product','due-date','remind-daily'];
+const taskOptions = ['title','project','stage','description','topic','tag','evidence','customer','product','due-date','remind-daily'];
 const commands = new Map([
   ['config', [0, []]],
   ['task list', [0, ['project','customer','stage','q','archive','deleted']]],
@@ -82,7 +83,8 @@ const commands = new Map([
 ]);
 
 function taskPayload(values) {
-  const {'due-date': dueDate, 'remind-daily': remindDaily, ...fields} = values;
+  const {'due-date': dueDate, 'remind-daily': remindDaily, tag, ...fields} = values;
+  if (tag !== undefined) fields.tags = tag.length === 1 && tag[0] === '' ? [] : tag;
   if (dueDate !== undefined) fields.dueDate = dueDate;
   if (remindDaily !== undefined) {
     if (!['true', 'false'].includes(remindDaily)) throw new Error('--remind-daily 必须为 true 或 false');
@@ -108,7 +110,7 @@ async function main(args) {
   const [positionalCount, flags] = specification;
   const { values, positionals } = parseArgs({
     args: args.slice(key === 'config' ? 1 : 2),
-    options: Object.fromEntries(flags.map(flag => [flag, { type: 'string', multiple: ['ref','image'].includes(flag) }])),
+    options: Object.fromEntries(flags.map(flag => [flag, { type: 'string', multiple: ['ref','image','tag'].includes(flag) }])),
     allowPositionals: true,
   });
   if (positionals.length !== positionalCount) throw new Error('任务编号参数不正确。使用 --help 查看用法');

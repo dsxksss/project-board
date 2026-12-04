@@ -56,13 +56,34 @@ function localChoices() {
   const projects = new Set(names('projects', ['项目 A', '项目 B', '私有化部署']));
   const products = new Set(names('products', ['Web', '服务端', '客户端']));
   for (const task of board.tasks) {
-    if (task.project) projects.add(task.project);
+    if (task.project && !board.customProjects?.includes(task.project)) projects.add(task.project);
     if (task.product) products.add(task.product);
   }
   return {
     PROJECTS: Array.from(projects, (name, index) => [name, name, demo.PROJECTS[index % demo.PROJECTS.length][2]]),
     PRODUCTS: [...products],
   };
+}
+
+function boardConfig() {
+  const projects = new Map(PROJECTS.map(project => [project[0], project]));
+  for (const name of board.customProjects ?? []) {
+    if (projects.has(name)) continue;
+    projects.set(name, [name, name, demo.PROJECTS[projects.size % demo.PROJECTS.length][2]]);
+  }
+  return {projects:[...projects.values()], stages:STAGES, products:PRODUCTS};
+}
+
+function addProject(input) {
+  const name = field(input.name, '项目名称', 60, true);
+  if (name === '__all__' || name.startsWith('私有化部署 · ') || /[\x00-\x1f\x7f]/.test(name)) {
+    fail(400, '请使用普通项目名称');
+  }
+  if (boardConfig().projects.some(project => project[0] === name)) fail(409, '项目名称已存在');
+  change(next => {
+    (next.customProjects ??= []).push(name);
+  });
+  return {name, config:boardConfig()};
 }
 
 function fail(status, message) {
@@ -83,7 +104,8 @@ function change(edit) {
 }
 
 function taskView(task, commentCount) {
-  const view = {...task, commentCount};
+  const tags = taskTags(task);
+  const view = {...task, tags, topic:tags[0] ?? '', commentCount};
   if (!task.dueDate) return view;
   const entry = board.history.findLast(entry => entry.taskId === task.id &&
     (entry.type === 'created' || entry.changes?.some(change => change.field === 'dueDate')));
@@ -148,12 +170,34 @@ function deadline(value) {
   return date;
 }
 
+function taskTags(task) {
+  return task.tags ?? (task.topic ? [task.topic] : []);
+}
+
+function replacePrimaryTag(task, topic) {
+  return [...new Set([topic, ...taskTags(task).slice(1)].filter(Boolean))];
+}
+
+function tagFields(input, existing) {
+  if (Object.hasOwn(input, 'tags')) {
+    if (Object.hasOwn(input, 'topic')) fail(400, '请只提交一种标签字段');
+    if (!Array.isArray(input.tags) || input.tags.length > 12) fail(400, '最多可添加 12 个标签');
+    return {tags:[...new Set(input.tags.map(tag => field(tag, '标签', 32, true)))]};
+  }
+  if (Object.hasOwn(input, 'topic')) {
+    return {tags:replacePrimaryTag(existing, field(input.topic, '标签', 32))};
+  }
+  return {};
+}
+
 function taskFields(input, existing = {}) {
   const value = (name, defaultValue = '') => Object.hasOwn(input, name) ? input[name] : (existing[name] ?? defaultValue);
   const title = field(value('title'), '任务名称', 160, true);
   const project = value('project');
   const stage = value('stage', '待推进');
-  if (!PROJECTS.some(([name]) => project === name)) fail(400, '请选择已有项目');
+  if (!PROJECTS.some(([name]) => project === name) && !board.customProjects?.includes(project)) {
+    fail(400, '请选择已有项目');
+  }
   if (!STAGES.includes(stage)) fail(400, '请选择有效状态');
   const deployment = project === '私有化部署';
   const customer = deployment ? (field(value('customer'), '客户', 60) || '自己') : '';
@@ -165,7 +209,7 @@ function taskFields(input, existing = {}) {
   if (remindDaily && !dueDate && Object.hasOwn(input, 'remindDaily')) fail(400, '请先设置截止日期');
   return {
     title, project, stage, customer, product,
-    topic: field(value('topic'), '标签', 32),
+    ...tagFields(input, existing),
     description: field(value('description'), '任务说明', 12000),
     evidence: field(value('evidence'), '依据', 6000),
     ...(dueDate || Object.hasOwn(existing, 'dueDate') ? {dueDate} : {}),
@@ -192,13 +236,29 @@ function invalidArchivedStage(task, fields) {
   return Boolean(fields.archivedAt ?? task.archivedAt) && (fields.stage ?? task.stage) !== '已完成';
 }
 
+function currentField(task, key) {
+  if (key === 'tags') return taskTags(task);
+  if (key === 'topic') return taskTags(task)[0] ?? '';
+  return task[key];
+}
+
+function sameField(left, right) {
+  return left === right || (Array.isArray(left) && Array.isArray(right) &&
+    left.length === right.length && left.every((value, index) => value === right[index]));
+}
+
 function applyTaskFields(task, fields) {
   if (invalidArchivedStage(task, fields)) fail(409, '归档只适用于已完成任务，修改状态前请先恢复');
-  const changes = Object.entries(fields).filter(([key, value]) => task[key] !== value).map(([key, after]) => ({
-    field: key, before: task[key] ?? (key === 'remindDaily' ? false : ''), after,
+  if (Object.hasOwn(fields, 'topic')) {
+    const {topic, ...other} = fields;
+    fields = {...other, tags:replacePrimaryTag(task, topic)};
+  }
+  const changes = Object.entries(fields).filter(([key, value]) => !sameField(currentField(task, key), value)).map(([key, after]) => ({
+    field: key, before: currentField(task, key) ?? (key === 'remindDaily' ? false : ''), after,
   }));
   if (changes.length) {
     Object.assign(task, fields, { revision: task.revision + 1, updated: new Date().toISOString() });
+    if (Object.hasOwn(fields, 'tags')) task.topic = fields.tags[0] ?? '';
   }
   return changes;
 }
@@ -318,7 +378,7 @@ function undoStatus(data, task, entry, undoneIds) {
     item.effect?.type === 'comment' && item.effect.id === entry.effect.id) !== entry) return 'conflict';
   if ((task.deletedAt && !entry.changes?.some(change => change.field === 'deletedAt')) ||
       invalidArchivedStage(task, previousFields(entry)) ||
-      entry.changes?.some(change => task[change.field] !== change.after)
+      entry.changes?.some(change => !sameField(currentField(task, change.field), change.after))
     || (entry.effect && effectState(data, entry.effect) !== entry.effect.after)) return 'conflict';
   return 'available';
 }
@@ -495,7 +555,8 @@ async function handle(req, res) {
     res.end(readFileSync(file));
     return;
   }
-  if (method === 'GET' && path === '/api/config') return json(res, { projects: PROJECTS, stages: STAGES, products: PRODUCTS });
+  if (method === 'GET' && path === '/api/config') return json(res, boardConfig());
+  if (method === 'POST' && path === '/api/projects') return json(res, addProject(await readBody(req)), 201);
   if (method === 'GET' && path === '/api/tasks') {
     const project = url.searchParams.get('project');
     const stage = url.searchParams.get('stage');
@@ -509,7 +570,7 @@ async function handle(req, res) {
       && (deleted === 'all' || Boolean(task.deletedAt) === (deleted === 'only'))
       && (!project || task.project === project)
       && (!stage || task.stage === stage) && (!customer || task.customer === customer)
-      && (!query || [task.id, taskDisplay(task), task.project, task.customer, task.topic, task.description].join(' ').toLowerCase().includes(query)));
+      && (!query || [task.id, taskDisplay(task), task.project, task.customer, ...taskTags(task), task.description].join(' ').toLowerCase().includes(query)));
     return json(res, { tasks });
   }
   if (method === 'POST' && path === '/api/tasks/archive') {
@@ -529,7 +590,7 @@ async function handle(req, res) {
     const fields = taskFields(await readBody(req));
     const task = change(next => {
       const id = 'TASK-' + String(next.nextTask++).padStart(3, '0');
-      const item = { id, ...fields, updated: new Date().toISOString(), revision: 0 };
+      const item = { id, ...fields, topic:fields.tags?.[0] ?? '', updated: new Date().toISOString(), revision: 0 };
       next.tasks.push(item);
       recordHistory(next, item, sourceOf(req), 'created');
       return item;

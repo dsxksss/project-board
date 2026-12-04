@@ -445,6 +445,37 @@ h1 { font-size: clamp(27px, 2.35vw, 36px); line-height: 1.25; font-weight: 750; 
 .remove-photo { position: absolute; top: 3px; right: 3px; background: var(--surface-raised); }
 .remove-photo svg { width: 13px; height: 13px; }
 .task-form { display: grid; gap: 12px; }
+.task-tags-field { display: grid; gap: 6px; min-width: 0; }
+.task-tag-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.task-tag-entry > button { margin-top: 24px; }
+.task-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.task-tags > span { min-width: 0; max-width: 100%; overflow: hidden; }
+.task-tag-editable {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 3px 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.task-tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-tag-editable button {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.task-tag-editable button:hover { background: var(--surface-raised); }
+.task-tag-editable button svg { width: 12px; height: 12px; }
 .form-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .modal-actions { display: flex; justify-content: end; gap: 8px; }
 .toast-region { position: fixed; z-index: 20; right: 18px; bottom: 18px; pointer-events: none; }
