@@ -4,7 +4,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as HoverCard from '@radix-ui/react-hover-card';
 import {
   Archive, ArchiveRestore, ArrowLeft, AtSign, Bell, Building2, Check, ChevronRight, ClipboardList, Columns3, Copy,
-  FileText, History, ImagePlus, Inbox, Link2,
+  FileText, History, ImagePlus, Inbox, Link2, MessageSquare,
   Layers, ListChecks, ListFilter, Pencil, Plus, Redo2, RefreshCw, Search, Settings2, Trash2, Undo2, X,
 } from 'lucide-react';
 import { Button } from './arc/button/button';
@@ -356,7 +356,13 @@ function ListStageSelect({task, options, onMove}) {
 
 const LIST_COLUMNS = [
   {key:'rowNumber',label:'序号',width:52,sortable:false,render:(_, _task,index)=><span className="task-list-number">{index+1}</span>},
-  {key:'title',label:'任务名称',width:'40%',render:(_,task)=><a className="table-task-link" href={taskHref(task.id)}>{titleOf(task)}</a>},
+  {key:'title',label:'任务名称',width:'40%',render:(_,task)=><div className="task-list-title">
+    <a className="table-task-link" href={taskHref(task.id)}>{titleOf(task)}</a>
+    {task.commentCount > 0 && <span className="task-comment-count" role="img"
+      aria-label={task.commentCount + ' 条评论'} title={task.commentCount + ' 条评论'}>
+      <MessageSquare aria-hidden="true"/> {task.commentCount}
+    </span>}
+  </div>},
   {key:'description',label:'任务说明',width:'auto',sortable:false,render:description=>{
     const preview = description?.replace(/\s+/g,' ').trim();
     return preview ? <span className="task-list-description">{preview}</span> : <span className="task-list-number">—</span>;
@@ -975,9 +981,16 @@ function App() {
     }, true);
   }
 
+  function updateTaskCommentCount(task) {
+    if (task?.commentCount === undefined) return;
+    refreshVersion.current++;
+    setTasks(previous => previous.map(item => item.id === task.id ? {...item, commentCount:task.commentCount} : item));
+  }
+
   async function removeComment(taskId, commentId) {
     await withHistoryWrite(async () => {
-      await api('/tasks/' + taskId + '/comments/' + commentId, 'DELETE');
+      const {task} = await api('/tasks/' + taskId + '/comments/' + commentId, 'DELETE');
+      updateTaskCommentCount(task);
       setDetail(previous => previous?.task.id === taskId ? {
         ...previous, comments:previous.comments.filter(item => item.id !== commentId),
       } : previous);
@@ -1242,6 +1255,9 @@ function App() {
                 <span className="result-count" role="status" title={trashView ? '回收站不会自动清理' : undefined}>
                   {searchQuery ? '找到 ' : ''}{visible.length} 项任务
                 </span>
+                {!inactiveView && <Button type="button" size="sm" aria-haspopup="dialog" onClick={() => newTask(stage || '待推进')}>
+                  <Plus aria-hidden="true"/>新建任务
+                </Button>}
               </div>
             </div>
             {toolbarPanel === 'filters' && <div id={filterPanelId} className="toolbar-panel" role="group" aria-label="筛选任务">
@@ -1320,7 +1336,8 @@ function App() {
           customers={customers} move={moveTask} notify={notify}
           onArchive={archived => changeArchive([activeDetail.task], archived)} archiveBusy={archiveBusy}
           onDeletion={() => requestDeletion(activeDetail.task)} onPurge={() => setDeleteTarget(activeDetail.task)}
-          deletionBusy={deletionBusy} onComment={comment => {
+          deletionBusy={deletionBusy} onComment={(comment, updatedTask) => {
+            updateTaskCommentCount(updatedTask);
             setDetail(previous => previous?.task?.id === comment.taskId ? {...previous,comments:[...previous.comments,comment]} : previous);
             refreshDetail(comment.taskId).catch(failure => notify(failure.message));
           }} onRemoveComment={removeComment} onUndo={reverseTaskHistory} historyBusy={historyBusy}/> : <p className="loading" role="status">正在加载任务…</p>}
@@ -1408,10 +1425,10 @@ function CommentComposer({task, tasks, onComment, notify}) {
     setBusy(true);
     try {
       const text = serializeMentions(draft, item => '@' + item.id);
-      const { comment } = await api('/tasks/' + task.id + '/comments', 'POST', {
+      const { comment, task:updatedTask } = await api('/tasks/' + task.id + '/comments', 'POST', {
         text, images:images.map(({name,data}) => ({name,data})),
       });
-      setDraft(EMPTY_COMMENT); setImages([]); onComment(comment); notify('评论已发送');
+      setDraft(EMPTY_COMMENT); setImages([]); onComment(comment, updatedTask); notify('评论已发送');
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }

@@ -82,16 +82,24 @@ function change(edit) {
   return result;
 }
 
-function taskView(task) {
-  if (!task.dueDate) return task;
+function taskView(task, commentCount) {
+  const view = {...task, commentCount};
+  if (!task.dueDate) return view;
   const entry = board.history.findLast(entry => entry.taskId === task.id &&
     (entry.type === 'created' || entry.changes?.some(change => change.field === 'dueDate')));
-  return entry ? {...task, dueDateSetAt:entry.at} : task;
+  if (entry) view.dueDateSetAt = entry.at;
+  return view;
 }
 
 function json(res, value, status = 200) {
-  if (Array.isArray(value.tasks)) value = {...value, tasks:value.tasks.map(taskView)};
-  else if (value.task) value = {...value, task:taskView(value.task)};
+  if (Array.isArray(value.tasks) || value.task) {
+    const counts = new Map();
+    for (const {taskId, withdrawn} of board.comments) {
+      if (!withdrawn) counts.set(taskId, (counts.get(taskId) ?? 0) + 1);
+    }
+    const view = task => taskView(task, counts.get(task.id) ?? 0);
+    value = Array.isArray(value.tasks) ? {...value, tasks:value.tasks.map(view)} : {...value, task:view(value.task)};
+  }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(value));
 }
@@ -422,12 +430,12 @@ function deleteComment(taskId, commentId, source) {
     const task = taskIn(next, taskId, { writable:true });
     const comment = next.comments.find(item => item.taskId === taskId && item.id === commentId);
     if (!comment) fail(404, '找不到评论');
-    if (comment.withdrawn) return { commentId };
+    if (comment.withdrawn) return { commentId, task };
     comment.withdrawn = true;
     recordHistory(next, task, source, 'comment_deleted', {
       commentId, effect: { type:'comment', id:commentId, before:true, after:false },
     });
-    return { commentId };
+    return { commentId, task };
   });
 }
 
@@ -567,7 +575,10 @@ async function handle(req, res) {
       });
       return json(res, result);
     }
-    if (comments && method === 'POST') return json(res, { comment: addComment(id, await readBody(req), sourceOf(req)) }, 201);
+    if (comments && method === 'POST') {
+      const comment = addComment(id, await readBody(req), sourceOf(req));
+      return json(res, { comment, task:taskIn(board, id) }, 201);
+    }
   }
   if (method === 'GET' && path === '/api/reviews') {
     const deleted = new Set(board.tasks.filter(task => task.deletedAt).map(task => task.id));
