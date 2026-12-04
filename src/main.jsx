@@ -18,7 +18,7 @@ import { Dialog, DialogContent } from './arc/dialog/dialog';
 import { EmptyState } from './arc/empty-state/empty-state';
 import { FileDropzone } from './arc/file-dropzone/file-dropzone';
 import { Input } from './arc/input/input';
-import { ScrollArea } from './arc/scroll-area/scroll-area';
+import { Kanban } from './kanban';
 import { Select } from './arc/select/select';
 import { SortableDataTable } from './arc/sortable-data-table/sortable-data-table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './arc/tabs/tabs';
@@ -292,17 +292,21 @@ function TaskInteractions({task, config, previewEnabled, onMove, onCopy, onCopyR
   </HoverCard.Root>;
 }
 
-function TaskCard({task, config, lane, dragStart, dragEnd, wrapTask, selection}) {
+function TaskCardContents({task, config, lane}) {
+  return <Card className="task-card-surface" title={titleOf(task)} leading={<>
+    <div className="card-labels"><ProjectBadge project={task.project} projects={config.projects}/>
+      {lane.stages.length > 1 && <StageBadge stage={task.stage}/>}</div>
+  </>}>
+    {task.customer && <div className="card-customer"><Building2/>{customerLabel(task.customer)}</div>}
+    <div className="card-foot"><span className="card-activity"><span className="task-key">{task.id}</span>
+      <CommentCount count={task.commentCount}/></span><TaskTags task={task}/></div>
+  </Card>;
+}
+
+function TaskCard({task, config, lane, wrapTask, selection}) {
   const selected = selection?.ids.has(task.id);
-  const card = wrapTask(task, <a href={taskHref(task.id)} className="task-card" draggable={!selection}
-    onDragStart={event => dragStart(event, task)} onDragEnd={dragEnd}>
-    <Card className="task-card-surface" title={titleOf(task)} leading={<>
-      <div className="card-labels"><ProjectBadge project={task.project} projects={config.projects}/>
-        {lane.stages.length > 1 && <StageBadge stage={task.stage}/>}</div>
-    </>}>
-      {task.customer && <div className="card-customer"><Building2/>{customerLabel(task.customer)}</div>}
-      <div className="card-foot"><span className="task-key">{task.id}</span><TaskTags task={task}/></div>
-    </Card>
+  const card = wrapTask(task, <a href={taskHref(task.id)} className="task-card" draggable={false}>
+    <TaskCardContents task={task} config={config} lane={lane}/>
   </a>);
   if (!selection) return card;
   return <div className="task-card-selection" data-selected={selected || undefined}>
@@ -312,34 +316,11 @@ function TaskCard({task, config, lane, dragStart, dragEnd, wrapTask, selection})
   </div>;
 }
 
-function Board({lanes, tasks, config, onNew, onMove, wrapTask, selection}) {
-  const [over, setOver] = useState('');
-  const drag = useRef(null);
-  return <ScrollArea label="任务看板" orientation="horizontal" viewportClassName="lane-scroll" wheelToHorizontal={false} fade={0}><div className="lanes" style={{'--lane-columns':lanes.length}}>
-    {lanes.map(lane => {
-      const cards = tasks.filter(task => lane.stages.includes(task.stage));
-      return <section key={lane.id} aria-label={lane.name} className={'lane' + (over === lane.name ? ' drop-target' : '')}
-        onDragOver={event => { if (drag.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(lane.name); } }}
-        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(''); }}
-        onDrop={event => {
-          event.preventDefault();
-          const task = drag.current;
-          drag.current = null;
-          setOver('');
-          if (task && !lane.stages.includes(task.stage)) onMove(task, lane.stages[0]);
-        }}>
-        <div className="lane-head"><span className={'stage-mark ' + lane.color}/><h2>{lane.name}</h2><span className="lane-count">{cards.length}</span></div>
-        <div className="lane-cards">{cards.map(task =>
-          <TaskCard key={task.id} task={task} config={config} lane={lane} wrapTask={wrapTask} selection={selection} dragStart={(event, item) => {
-            drag.current = item;
-            event.dataTransfer.effectAllowed = 'move';
-            event.dataTransfer.setData('text/plain', item.id);
-          }} dragEnd={() => { drag.current = null; setOver(''); }}/>)}
-          <Button type="button" size="sm" variant="ghost" className="lane-add" onClick={() => onNew(lane.stages[0])}><Plus/>添加任务</Button>
-        </div>
-      </section>;
-    })}
-  </div></ScrollArea>;
+function CommentCount({count}) {
+  return count > 0 && <span className="task-comment-count" role="img"
+    aria-label={count + ' 条评论'} title={count + ' 条评论'}>
+    <MessageSquare aria-hidden="true"/> {count}
+  </span>;
 }
 
 function ListStageSelect({task, options, onMove}) {
@@ -359,10 +340,7 @@ const LIST_COLUMNS = [
   {key:'rowNumber',label:'序号',width:52,sortable:false,render:(_, _task,index)=><span className="task-list-number">{index+1}</span>},
   {key:'title',label:'任务名称',width:'40%',render:(_,task)=><div className="task-list-title">
     <a className="table-task-link" href={taskHref(task.id)}>{titleOf(task)}</a>
-    {task.commentCount > 0 && <span className="task-comment-count" role="img"
-      aria-label={task.commentCount + ' 条评论'} title={task.commentCount + ' 条评论'}>
-      <MessageSquare aria-hidden="true"/> {task.commentCount}
-    </span>}
+    <CommentCount count={task.commentCount}/>
   </div>},
   {key:'description',label:'任务说明',width:'auto',sortable:false,render:description=>{
     const preview = description?.replace(/\s+/g,' ').trim();
@@ -1187,17 +1165,19 @@ function App() {
   }
 
   async function moveTask(task, nextStage) {
-    if (task.stage === nextStage) return;
+    if (task.stage === nextStage) return true;
     try {
       const { task:updated } = await recordBoardWrite('/tasks/' + task.id, 'PATCH', { stage:nextStage, revision:task.revision });
       setTasks(previous => previous.map(item => item.id === updated.id ? updated : item));
       setDetail(previous => previous?.task?.id === updated.id ? {...previous,task:updated} : previous);
       if (route.taskId === updated.id) await refreshDetail(updated.id);
       notify('已更新为' + stageLabel(nextStage));
+      return true;
     } catch (failure) {
       notify(failure.message);
       refresh().catch(() => {});
       if (route.taskId === task.id) refreshDetail(task.id).catch(() => {});
+      return false;
     }
   }
   async function copyTaskText(value, label, multiline = false) {
@@ -1388,8 +1368,10 @@ function App() {
             <Button type="button" size="sm" variant="secondary" onClick={() => setShownLaneIds(ALL_LANE_IDS)}>显示全部状态</Button>
           </Empty> : !inactiveView && groups.length > 0 && !shownGroupCount ? <Empty icon={Layers} title="未选择要显示的分组">
             <Button type="button" size="sm" variant="secondary" onClick={() => setHiddenGroups(new Set())}>显示全部分组</Button>
-          </Empty> : mode === 'board' ? <Board lanes={lanes} tasks={visible} config={config} onNew={newTask} onMove={moveTask} wrapTask={wrapTask}
-            selection={selection}/> :
+          </Empty> : mode === 'board' ? <Kanban lanes={lanes} tasks={visible} allTasks={tasks} onNew={newTask} onMove={moveTask}
+            selection={selection} titleOf={titleOf}
+            renderTask={(task,lane)=><TaskCard task={task} lane={lane} config={config} wrapTask={wrapTask} selection={selection}/>}
+            renderCard={(task,lane)=><TaskCardContents task={task} lane={lane} config={config}/>}/> :
             <List tasks={visible} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
               changeTitleWidth={titleWidth => setListDisplay(previous => previous.titleWidth === titleWidth ? previous : {...previous,titleWidth})}
               collapsedGroups={collapsedGroups} toggleGroup={name=>setCollapsedGroups(previous=>{

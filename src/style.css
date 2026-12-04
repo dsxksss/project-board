@@ -175,10 +175,65 @@ h1 { font-size: clamp(27px, 2.35vw, 36px); line-height: 1.25; font-weight: 750; 
   min-width: calc(var(--lane-columns) * (var(--lane-min-width) + var(--lane-gap)) - var(--lane-gap));
   align-items: stretch;
 }
-.lane { min-height: max(495px, calc(100dvh - 104px)); background: var(--surface-muted); border: 1px solid var(--border); border-radius: 11px; transition: background .15s, border-color .15s; min-width: 0; }
-.lane.drop-target { background: #203038; border-color: #557688; }
+.lane { position: relative; min-height: max(495px, calc(100dvh - 104px)); background: var(--surface-muted); border: 1px solid var(--border); border-radius: 11px; transition: background .15s, border-color .15s; min-width: 0; }
+.lane[data-tone="checking"] { --lane-accent: #afb8c2; }
+.lane[data-tone="slate"] { --lane-accent: #d8e0e6; }
+.lane[data-tone="blue"] { --lane-accent: #a8dbfa; }
+.lane[data-tone="violet"] { --lane-accent: #d6bcf8; }
+.lane[data-tone="testing"] { --lane-accent: color-mix(in srgb, var(--stage-testing-color) 52%, white); }
+.lane[data-tone="green"] { --lane-accent: #abeac7; }
+.lane[data-target] {
+  background: color-mix(in oklab, var(--lane-accent) 8%, var(--surface-muted));
+  border-color: color-mix(in oklab, var(--lane-accent) 55%, var(--border));
+}
+.lane-task { position: relative; min-width: 0; }
+.lane-task[data-lifted] { position: absolute; inset-inline: 8px; opacity: 0; pointer-events: none; }
+.lane-task:has(.task-grip) .card-labels { padding-inline-end: 24px; }
+.task-grip {
+  position: absolute;
+  inset: 7px 6px auto auto;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  background: transparent;
+  opacity: .55;
+  cursor: grab;
+  touch-action: none;
+}
+.task-grip svg { width: 15px; height: 15px; }
+.task-grip:hover, .task-grip:focus-visible { color: var(--foreground); background: var(--surface-raised); opacity: 1; }
+.lanes[data-dragging], .lanes[data-dragging] .task-grip { cursor: grabbing; }
+.lanes[data-dragging] .task-card { pointer-events: none; }
+body:has(.lanes[data-dragging]) .task-hover-card { visibility: hidden; pointer-events: none; }
+.lane-landing {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  padding: 9px;
+  border: 1px dashed color-mix(in oklab, var(--lane-accent) 75%, var(--border));
+  border-radius: var(--radius-panel);
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--lane-accent) 9%, var(--surface));
+  font-size: var(--text-sm);
+}
+.task-drag-overlay { pointer-events: none; cursor: grabbing; }
+.task-drag-overlay .task-card-surface { border-color: var(--border-strong); box-shadow: 0 12px 28px #0007; }
+.card-activity { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.kanban-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .lane-head { display: flex; align-items: center; gap: 8px; padding: 13px 12px 11px; }
-.lane-head h2 { font-size: 15px; font-weight: 720; }
+.lane-head h2 { font-size: 14px; font-weight: 720; }
 .stage-mark {
   display: inline-block;
   flex: none;
@@ -194,7 +249,7 @@ h1 { font-size: clamp(27px, 2.35vw, 36px); line-height: 1.25; font-weight: 750; 
 .stage-mark.testing { background: color-mix(in srgb, var(--stage-testing-color) 52%, white); }
 .stage-mark.green { background: #abeac7; }
 .lane-count { margin-left: auto; background: var(--surface-raised); border-radius: 6px; color: var(--text-secondary); font-size: 12px; min-width: 24px; padding: 2px 6px; text-align: center; font-variant-numeric: tabular-nums; }
-.lane-cards { display: grid; gap: 8px; padding: 0 8px 10px; }
+.lane-cards { position: relative; display: grid; gap: 8px; padding: 0 8px 10px; }
 .task-card h3 { color: var(--foreground); font-weight: 650; font-size: 15px; line-height: 1.45; text-wrap: wrap; overflow-wrap: anywhere; }
 .card-labels, .card-foot, .card-customer { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .card-foot { justify-content: space-between; }

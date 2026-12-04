@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  esbuild: { jsx: 'automatic' },
+  esbuild: { jsx: 'automatic', legalComments: 'eof' },
   build: {
     rollupOptions: {
       output: {
