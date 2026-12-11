@@ -307,6 +307,22 @@ body:has(.lanes:is([data-dragging], [data-pointer-drag])) .task-hover-card { vis
 .task-group-toggle { min-width: 0; max-width: 100%; --space-3: .5rem; }
 .task-group-toggle svg { color: var(--text-secondary); width: 14px; height: 14px; transition: transform var(--duration-fast) var(--ease-standard); }
 .task-group-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.list-grip { position:relative; display:inline-grid; place-items:center; min-width:24px; min-height:24px; background:transparent; border:0; border-radius:4px; color:var(--text-secondary); cursor:grab; font:inherit; touch-action:none; }
+.list-grip svg { position:absolute; opacity:0; }
+tr:hover .list-grip svg, .list-grip:focus-visible svg { opacity:1; }
+tr:hover .list-grip span, .list-grip:focus-visible span { opacity:0; }
+.task-group[data-drop-active] { outline:2px solid var(--tone-sky, #78bce6); outline-offset:-2px; }
+.task-group[data-drop-active] > .task-group-heading { background:color-mix(in srgb,var(--tone-sky,#78bce6) 14%,var(--surface)); }
+tr[data-list-dragging] { opacity:.55; }
+.list-dragging, .list-dragging * { cursor:grabbing !important; user-select:none; }
+.list-dragging .task-hover-card { visibility:hidden; pointer-events:none; }
+.list-drag-ghost { position:fixed; top:0; left:0; z-index:1000; pointer-events:none; will-change:transform; max-width:min(320px,85vw); padding:9px 14px; border:1px solid var(--border-strong); background:var(--surface-raised); color:var(--text); border-radius:8px; box-shadow:0 8px 24px #0005; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+@media (prefers-reduced-motion:no-preference) {
+  .list-drag-ghost { transform-origin:0 0; animation:list-pickup .14s ease-out; }
+  @keyframes list-pickup { from { opacity:.5; scale:.98; } to { opacity:1; scale:1; } }
+  .task-group-heading { transition:background-color .12s ease; }
+}
+.group-move-fields { display:grid; gap:12px; }
 .task-group-count, .task-list-number { color: var(--text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .archive-batch { overflow: hidden; border-radius: 7px; }
 .archive-batch-heading { background: var(--surface-raised); }

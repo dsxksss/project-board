@@ -18,6 +18,8 @@ import { Dialog, DialogContent } from './arc/dialog/dialog';
 import { EmptyState } from './arc/empty-state/empty-state';
 import { FileDropzone } from './arc/file-dropzone/file-dropzone';
 import { Input } from './arc/input/input';
+import { GripVertical } from 'lucide-react';
+import { beginListDrag } from './list-group-drag';
 import { Kanban } from './kanban';
 import { Select } from './arc/select/select';
 import { SortableDataTable } from './arc/sortable-data-table/sortable-data-table';
@@ -398,10 +400,10 @@ function ColumnWidthHandle({value, onChange}) {
     }}/>;
 }
 
-function ListGroup({name, items, config, collapsed, onToggle, columns, renderColumnControl, wrapTask, nested, selection, children}) {
+function ListGroup({name, items, config, collapsed, onToggle, columns, renderColumnControl, wrapTask, nested, selection, children, target, project = items[0]?.project}) {
   const titleId = useId();
   const tableId = useId();
-  const {project} = items[0];
+
   const projectColor = colorForProject(project, config.projects);
   const Heading = nested ? 'h3' : 'h2';
   function rowStyle(task) {
@@ -409,7 +411,7 @@ function ListGroup({name, items, config, collapsed, onToggle, columns, renderCol
     const shade = Array.from(taskTags(task)[0] || '').reduce((sum, character)=>(sum+character.codePointAt(0))%4,0);
     return {'--task-row-fill':`color-mix(in oklab, var(--tone-${projectColor}) ${19+shade*7}%, var(--surface))`};
   }
-  return <section className="surface task-group" aria-labelledby={titleId}>
+  return <section className="surface task-group" data-group-target={target && JSON.stringify(target)} aria-labelledby={titleId}>
     <Heading id={titleId} className="task-group-heading">
       <Button variant="ghost" size="sm" type="button" className="task-group-toggle" aria-expanded={!collapsed}
         aria-controls={tableId} aria-label={name + '，' + items.length + ' 项任务'} onClick={onToggle}>
@@ -444,15 +446,63 @@ function ArchiveBatch({timestamp, count, collapsed, onToggle, children}) {
   </section>;
 }
 
-function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, display, changeTitleWidth, onMove, wrapTask, selection}) {
+const groupLabel = ({project,release,customer}) => [project, release || (customer && customerLabel(customer))].filter(Boolean).join(' · ');
+const alreadyInGroup = (task, {project,release,customer}) => task.project === project &&
+  (!release || taskTags(task).find(tag => DATACORE_RELEASE_GROUPS.includes(tag)) === release) &&
+  (!customer || task.customer === customer);
+
+function GroupMoveDialog({items, initial, targets, config, close, save}) {
+  const [key,setKey] = useState(initial ? JSON.stringify(initial) : '');
+  const [product,setProduct] = useState('');
+  const dest = key && JSON.parse(key);
+  const needsProduct = dest.project === PRIVATE && items.some(task => !task.product);
+  return <Modal label={'移动 ' + items.length + ' 项任务'} onClose={close}>
+    <div className="group-move-fields"><Select label="目标分组" value={key} placeholder="选择项目、客户或版本"
+      options={targets.filter(t=>items.some(task=>!alreadyInGroup(task,t))).map(t=>({value:JSON.stringify(t),label:groupLabel(t)}))} onValueChange={setKey}/>
+      {needsProduct && <Select label="为缺少产品的任务选择部署产品" value={product} options={asOptions(config.products)} onValueChange={setProduct}/>}
+      {dest && dest.project!==PRIVATE && items.some(t=>t.project===PRIVATE) && <p>移出私有化部署后，将清除这些任务的部署客户和产品。可撤销恢复。</p>}
+    </div>
+    <div className="modal-actions"><Button variant="secondary" onClick={close}>取消</Button>
+      <Button disabled={!dest || (needsProduct && !product)} onClick={()=>{close();save(items,needsProduct ? {...dest,product} : dest);}}>移动</Button></div>
+  </Modal>;
+}
+
+function List({tasks, config, customers, onGroupMove, collapsedGroups, toggleGroup, archived, trash, display, changeTitleWidth, onMove, wrapTask, selection}) {
+  const drag = useRef(null);
+  const [picker,setPicker] = useState(null);
+  useEffect(()=>()=>drag.current?.(),[archived,trash]);
+  const targets = config.projects.flatMap(([project])=>project === DATACORE_PROJECT
+    ? DATACORE_RELEASE_GROUPS.map(release=>({project,release}))
+    : project === PRIVATE ? customers.map(customer=>({project,customer})) : [{project}]);
+  function moving(id) {
+    return tasks.filter(t=>selection?.ids.has(id) ? selection.ids.has(t.id) : t.id===id);
+  }
+  function drop(items,target) {
+    if (items.every(task=>alreadyInGroup(task,target))) return;
+    if ((target.project===PRIVATE && items.some(t=>!t.product)) || (target.project!==PRIVATE && items.some(t=>t.project===PRIVATE))) setPicker({items,initial:target});
+    else onGroupMove(items,target);
+  }
+  function start(event) {
+    if (archived || trash || !event.isPrimary || event.button!==0 || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    const el=event.target, handle=el.closest('[data-list-task]');
+    if ((!handle && event.pointerType==='touch') || (!handle && el.closest('button,input,label,select,a:not(.table-task-link)'))) return;
+    const origin=handle || el.closest('tr')?.querySelector('[data-list-task]');
+    if (!origin) return;
+    drag.current?.();
+    drag.current=beginListDrag(event,event.currentTarget,moving(origin.dataset.listTask),drop);
+  }
   const stages = useMemo(() => stageOptions(config.stages), [config.stages]);
   const columns = useMemo(() => LIST_COLUMNS.map(column => {
+    if (column.key === 'rowNumber' && !archived && !trash) return {...column,render:(_,task,index)=>
+      <button type="button" className="list-grip" data-list-task={task.id} aria-label={'移动任务：'+titleOf(task)}
+        title="拖到其他分组，或点击选择目标" onClick={e=>{e.stopPropagation();setPicker({items:moving(task.id)});}}>
+        <span>{index+1}</span><GripVertical size={16} aria-hidden="true"/></button>};
     if (column.key === 'title') return {...column,width:display.titleWidth + '%'};
     if (column.key === 'stage' && !archived && !trash) {
       return {...column,render:(_, task) => <ListStageSelect task={task} options={stages} onMove={onMove}/>};
     }
     return column;
-  }), [display.titleWidth, archived, trash, stages, onMove]);
+  }), [display.titleWidth, archived, trash, stages, onMove, tasks, selection]);
   function renderColumnControl(column) {
     return column.key === 'title' ? <ColumnWidthHandle value={display.titleWidth} onChange={changeTitleWidth}/> : null;
   }
@@ -465,14 +515,16 @@ function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, dis
       const releaseGroups = name === DATACORE_PROJECT && !archived && !trash
         ? Map.groupBy(groupTasks, task => taskTags(task).find(tag => DATACORE_RELEASE_GROUPS.includes(tag)) ?? '未分类')
         : null;
-      const children = releaseGroups && DATACORE_RELEASE_GROUPS.some(group => releaseGroups.has(group))
-        ? [...DATACORE_RELEASE_GROUPS, '未分类'].filter(group => releaseGroups.has(group)).map(group => {
+      const children = releaseGroups
+        ? [...DATACORE_RELEASE_GROUPS, '未分类'].filter(group => group !== '未分类' || releaseGroups.has(group)).map(group => {
             const groupKey = key + '/release/' + group;
-            return <ListGroup {...common} key={groupKey} name={group} items={releaseGroups.get(group)}
+            return <ListGroup {...common} key={groupKey} name={group} project={DATACORE_PROJECT} items={releaseGroups.get(group) ?? []}
+              target={group !== '未分类' ? {project:DATACORE_PROJECT,release:group} : undefined}
               collapsed={collapsedGroups.has(groupKey)} onToggle={() => toggleGroup(groupKey)} nested/>;
           })
         : undefined;
       return <ListGroup {...common} key={key} name={name} items={groupTasks}
+        target={!archived && !trash && !releaseGroups ? (groupTasks[0].customer ? {project:groupTasks[0].project,customer:groupTasks[0].customer} : {project:groupTasks[0].project}) : undefined}
         collapsed={collapsedGroups.has(key)} onToggle={() => toggleGroup(key)} nested={Boolean(batchKey)}>
         {children}
       </ListGroup>;
@@ -481,13 +533,14 @@ function List({tasks, config, collapsedGroups, toggleGroup, archived, trash, dis
   const batches = archived ? [...Map.groupBy(tasks, task => Date.parse(task.archivedAt))] : [];
   const sortTime = timestamp => Number.isFinite(timestamp) ? timestamp : -Infinity;
   batches.sort(([a], [b]) => sortTime(b) - sortTime(a));
-  return <div className="task-list" data-list-size={display.size}>{archived
+  return <div className="task-list" onPointerDownCapture={start} data-list-size={display.size}>{archived
     ? batches.map(([timestamp, items]) => {
       const key = 'archive:' + timestamp;
       return <ArchiveBatch key={key} timestamp={timestamp} count={items.length}
         collapsed={collapsedGroups.has(key)} onToggle={() => toggleGroup(key)}>{renderProjects(items, key)}</ArchiveBatch>;
     })
-    : renderProjects(tasks)}</div>;
+    : renderProjects(tasks)}{picker && <GroupMoveDialog {...picker} targets={targets} config={config}
+      close={()=>setPicker(null)} save={onGroupMove}/>}</div>;
 }
 
 function Empty({icon:Icon, title, children}) {
@@ -1109,6 +1162,18 @@ function App() {
     setBoardHistory(previous => ({undo:remaining(previous.undo),redo:remaining(previous.redo)}));
   }
 
+  async function moveListGroup(items,target) {
+    try {
+      await withHistoryWrite(async ()=>{
+        const result=await api('/tasks/group','POST',{tasks:items.map(({id,revision})=>({id,revision})),target});
+        const updated=new Map(result.tasks.map(t=>[t.id,t]));
+        setTasks(prev=>prev.map(t=>updated.get(t.id) ?? t));
+        if (result.history.length) setBoardHistory(prev=>({undo:[...prev.undo,result.history],redo:[]}));
+        notify('已移动 '+result.history.length+' 项任务到「'+groupLabel(target)+'」');
+      },true);
+    } catch(failure) {notify(failure.message);refresh().catch(()=>{});}
+  }
+
   async function applyBatch() {
     if (!batch || batchBusy || historyActivity.current.writes) return;
     const {type,items,stage} = batch;
@@ -1371,7 +1436,7 @@ function App() {
           </Empty> : mode === 'board' ? <Kanban lanes={lanes} tasks={visible} allTasks={tasks} onNew={newTask} onMove={moveTask}
             selection={selection} titleOf={titleOf}
             renderTask={(task,lane)=><TaskCard task={task} lane={lane} config={config} wrapTask={wrapTask} selection={selection}/>}/> :
-            <List tasks={visible} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
+            <List tasks={visible} customers={customers} onGroupMove={moveListGroup} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
               changeTitleWidth={titleWidth => setListDisplay(previous => previous.titleWidth === titleWidth ? previous : {...previous,titleWidth})}
               collapsedGroups={collapsedGroups} toggleGroup={name=>setCollapsedGroups(previous=>{
               const next = new Set(previous);

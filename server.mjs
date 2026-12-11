@@ -297,6 +297,36 @@ function setArchivedTasks({ tasks, archived }, source) {
     task => Boolean(task.archivedAt) === archived ? null : {archivedAt:archived ? at : ''}, {writable:true});
 }
 
+const releaseGroups = ['稳定版', '新特性版本'];
+
+function moveSelectedGroup({tasks, target}, source) {
+  if (!target || typeof target !== 'object') fail(400, '请选择目标分组');
+  const {project, customer, release, product} = target;
+  if (![...PROJECTS.map(([name]) => name), ...(board.customProjects ?? [])].includes(project)) fail(400, '目标项目不存在');
+  if (project === 'WeMol-DataCore' ? !releaseGroups.includes(release) : release !== undefined) fail(400, '请选择有效版本分组');
+  if (project === '私有化部署') field(customer, '目标客户', 60, true);
+  else if (customer !== undefined || product !== undefined) fail(400, '目标项目不使用部署字段');
+  return changeSelectedTasks(tasks, source, 'updated', task => {
+    if (task.archivedAt) fail(409, '请先恢复已归档的任务');
+    const fields = {project};
+    if (project !== task.project || project === '私有化部署') {
+      fields.customer = project === '私有化部署' ? customer.trim() : '';
+      fields.product = project === '私有化部署' ? (task.product || product) : '';
+      if (project === '私有化部署' && !PRODUCTS.includes(fields.product)) fail(400, '请选择部署产品');
+    }
+    if (release) {
+      const tags = taskTags(task);
+      if (tags.find(tag => releaseGroups.includes(tag)) !== release) {
+        // Keep both release labels on dual-track tasks. Replace the old label on single-track tasks.
+        const dual = releaseGroups.every(tag => tags.includes(tag));
+        fields.tags = [release, ...tags.filter(tag => tag !== release && (dual || !releaseGroups.includes(tag)))];
+        tagFields({tags:fields.tags}, task);
+      }
+    }
+    return fields;
+  }, {writable:true});
+}
+
 function setSelectedStages({tasks,stage}, source) {
   if (!STAGES.includes(stage)) fail(400, '请选择有效状态');
   return changeSelectedTasks(tasks, source, 'updated', task => {
@@ -575,6 +605,9 @@ async function handle(req, res) {
   }
   if (method === 'POST' && path === '/api/tasks/archive') {
     return json(res, setArchivedTasks(await readBody(req), sourceOf(req)));
+  }
+  if (method === 'POST' && path === '/api/tasks/group') {
+    return json(res, moveSelectedGroup(await readBody(req), sourceOf(req)));
   }
   if (method === 'POST' && path === '/api/tasks/stage') {
     return json(res, setSelectedStages(await readBody(req), sourceOf(req)));
