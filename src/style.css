@@ -660,6 +660,7 @@ tr[data-list-dragging] { opacity:.55; }
   background: var(--border);
 }
 .task-context-item svg { width: 15px; height: 15px; color: var(--text-secondary); }
+.task-context-item kbd { margin-left: auto; padding-left: 12px; color: var(--text-secondary); font: inherit; font-size: var(--text-xs); }
 .task-context-chevron { margin-left: auto; }
 .task-context-check { display: inline-flex; width: 15px; }
 .task-card:focus-visible { outline: 2px solid var(--text-secondary); outline-offset: 2px; }
@@ -676,6 +677,9 @@ tr[data-list-dragging] { opacity:.55; }
 .composer { margin-top: 0; }
 article[data-highlighted] { background: var(--surface-muted); scroll-margin: 12px; border-radius: var(--radius-control); }
 .app-dialog { width: min(540px, calc(100vw - 24px)); }
+.app-dialog.customer-group-dialog { width: min(414px, calc(100vw - 24px)); overflow-wrap: anywhere; }
+.customer-group-note { color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.6; }
+.customer-group-note strong { color: var(--foreground); }
 .app-dialog.image-modal { width: fit-content; max-width: min(92vw, 1100px); }
 .preview-image { display: block; max-width: 100%; max-height: 75vh; object-fit: contain; margin: 0 auto; }
 .picker-actions { margin-top: 12px; }

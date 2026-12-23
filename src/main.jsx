@@ -400,7 +400,7 @@ function ColumnWidthHandle({value, onChange}) {
     }}/>;
 }
 
-function ListGroup({name, items, config, collapsed, onToggle, columns, renderColumnControl, wrapTask, nested, selection, children, target, project = items[0]?.project}) {
+function ListGroup({name, items, config, collapsed, onToggle, columns, renderColumnControl, wrapTask, nested, selection, children, target, onEditCustomer, project = items[0]?.project}) {
   const titleId = useId();
   const tableId = useId();
 
@@ -411,14 +411,32 @@ function ListGroup({name, items, config, collapsed, onToggle, columns, renderCol
     const shade = Array.from(taskTags(task)[0] || '').reduce((sum, character)=>(sum+character.codePointAt(0))%4,0);
     return {'--task-row-fill':`color-mix(in oklab, var(--tone-${projectColor}) ${19+shade*7}%, var(--surface))`};
   }
-  return <section className="surface task-group" data-group-target={target && JSON.stringify(target)} aria-labelledby={titleId}>
-    <Heading id={titleId} className="task-group-heading">
+  const editCustomer = target?.project === PRIVATE && target.customer
+    ? () => onEditCustomer(customerValue(target.customer), items.length) : null;
+  const heading = (
+    <Heading id={titleId} className="task-group-heading" title={editCustomer ? '右键修改客户名称，或按 F2' : undefined}>
       <Button variant="ghost" size="sm" type="button" className="task-group-toggle" aria-expanded={!collapsed}
+        aria-keyshortcuts={editCustomer ? 'F2' : undefined}
+        onKeyDown={event => {
+          if (editCustomer && event.key === 'F2') { event.preventDefault(); editCustomer(); }
+        }}
         aria-controls={tableId} aria-label={name + '，' + items.length + ' 项任务'} onClick={onToggle}>
         <ChevronRight aria-hidden="true"/><ProjectBadge project={project} projects={config.projects} label={name}/>
       </Button>
       <span className="task-group-count" aria-hidden="true">{items.length} 项任务</span>
     </Heading>
+  );
+  return <section className="surface task-group" data-group-target={target && JSON.stringify(target)} aria-labelledby={titleId}>
+    {editCustomer ? <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>{heading}</ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="task-context-menu" aria-label="客户分组操作" collisionPadding={8}>
+          <ContextMenu.Item className="task-context-item" onSelect={editCustomer}>
+            <Pencil aria-hidden="true"/>修改客户名称<kbd aria-hidden="true">F2</kbd>
+          </ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root> : heading}
     <div id={tableId} hidden={collapsed} className={children ? 'project-version-groups' : undefined}>
       {children ?? <SortableDataTable className="task-list-table" rows={items} columns={columns} rowKey="id" primaryColumn="title"
         renderColumnControl={renderColumnControl} getRowStyle={rowStyle} wrapRow={wrapTask} caption={name + '任务'} emptyMessage="暂无任务"
@@ -467,7 +485,7 @@ function GroupMoveDialog({items, initial, targets, config, close, save}) {
   </Modal>;
 }
 
-function List({tasks, config, customers, onGroupMove, collapsedGroups, toggleGroup, archived, trash, display, changeTitleWidth, onMove, wrapTask, selection}) {
+function List({tasks, config, customers, onGroupMove, onEditCustomer, collapsedGroups, toggleGroup, archived, trash, display, changeTitleWidth, onMove, wrapTask, selection}) {
   const drag = useRef(null);
   const [picker,setPicker] = useState(null);
   useEffect(()=>()=>drag.current?.(),[archived,trash]);
@@ -523,7 +541,7 @@ function List({tasks, config, customers, onGroupMove, collapsedGroups, toggleGro
               collapsed={collapsedGroups.has(groupKey)} onToggle={() => toggleGroup(groupKey)} nested/>;
           })
         : undefined;
-      return <ListGroup {...common} key={key} name={name} items={groupTasks}
+      return <ListGroup {...common} key={key} name={name} items={groupTasks} onEditCustomer={onEditCustomer}
         target={!archived && !trash && !releaseGroups ? (groupTasks[0].customer ? {project:groupTasks[0].project,customer:groupTasks[0].customer} : {project:groupTasks[0].project}) : undefined}
         collapsed={collapsedGroups.has(key)} onToggle={() => toggleGroup(key)} nested={Boolean(batchKey)}>
         {children}
@@ -574,6 +592,48 @@ function CustomerInput({customer, customers, ...inputProps}) {
     <Input {...inputProps} label="客户" name="customer" list={list} placeholder="留空则归到私人" maxLength={60} defaultValue={customerLabel(customer)}/>
     <datalist id={list}>{customers.map(value => <option key={value} value={customerLabel(value)}/>)}</datalist>
   </div>;
+}
+
+function CustomerGroupForm({customer, items, visibleCount, groups, onSave, onClose}) {
+  const input = useRef(null);
+  const [draft, setDraft] = useState(customerLabel(customer));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const next = customerValue(draft.trim());
+  const invalid = next === ALL || next.startsWith(PRIVATE + ' · ') || /[\x00-\x1f\x7f]/.test(next);
+  const changed = next && !invalid && next !== customer;
+  const target = {project:PRIVATE, customer:next};
+  const existing = changed && groups.find(([name]) => name === groupLabel(target));
+  const hidden = items.length - visibleCount;
+  async function save(event) {
+    event.preventDefault();
+    if (busy || !changed) return;
+    setBusy(true);
+    try {
+      await onSave(items, target);
+      onClose();
+    } catch (failure) {
+      setError(failure.message);
+      setBusy(false);
+    }
+  }
+  return <Modal label="修改客户名称" className="customer-group-dialog" onClose={() => { if (!busy) onClose(); }}
+    onOpenAutoFocus={event => { event.preventDefault(); input.current?.select(); }}>
+    <form className="task-form" onSubmit={save}>
+      <Input ref={input} label="客户名称" name="customer" value={draft} maxLength={60} required disabled={busy}
+        onChange={event => setDraft(event.target.value)} error={invalid ? '请只填写有效的客户名称' : undefined}/>
+      <p className="customer-group-note">「{PRIVATE} · {customerLabel(customer)}」共 {items.length} 项任务
+        {hidden > 0 && <strong>，含隐藏的 {hidden} 项</strong>}。<br/>已归档和回收站中的任务保持不变。</p>
+      {existing && <Alert tone="warning" title={'将与「' + existing[0] + '」合并'}>
+        合并后共 {items.length + existing[1].length} 项任务，原有任务均保留。
+      </Alert>}
+      {error && <Alert tone="danger" title={error}/>}
+      <div className="modal-actions">
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>取消</Button>
+        <Button type="submit" loading={busy} disabled={!changed || busy}>{existing ? '确认合并' : '保存修改'}</Button>
+      </div>
+    </form>
+  </Modal>;
 }
 
 function TaskTags({task}) {
@@ -887,6 +947,7 @@ function App() {
   const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
   const [form, setForm] = useState(null);
   const [creatingProject, setCreatingProject] = useState(false);
+  const [customerEdit, setCustomerEdit] = useState(null);
   const [copyFallback, setCopyFallback] = useState(null);
   const copyInput = useRef(null);
   const [boardHistory, setBoardHistory] = useState({undo:[], redo:[]});
@@ -943,7 +1004,7 @@ function App() {
   useEffect(() => {
     try { localStorage.setItem(REFRESH_STORAGE, refreshInterval); } catch {}
   }, [refreshInterval]);
-  const refreshPaused = Boolean(route.taskId || form || creatingProject || archiveSelection || deleteTarget || copyFallback || batch);
+  const refreshPaused = Boolean(route.taskId || form || creatingProject || customerEdit || archiveSelection || deleteTarget || copyFallback || batch);
   useEffect(() => {
     if (!config || refreshPaused || refreshInterval === '0') return;
     const tick = () => {
@@ -1002,7 +1063,7 @@ function App() {
     && (!scope.project || task.project === scope.project) && (!scope.customer || customerValue(task.customer) === scope.customer)
     && (inactiveView || !stage || task.stage === stage)
     && (inactiveView || (shownStages.has(task.stage) && !hiddenGroups.has(taskGroupName(task))))
-    && (!searchQuery || [task.id, titleOf(task), task.project, task.customer, ...taskTags(task), task.description]
+    && (!searchQuery || [task.id, titleOf(task), taskGroupName(task), task.customer, ...taskTags(task), task.description]
       .join(' ').toLowerCase().includes(searchQuery)));
   const completed = inactiveView ? [] : visible.filter(task => task.stage === '已完成');
   const selected = selectedIds ? visible.filter(task => selectedIds.has(task.id)) : [];
@@ -1039,6 +1100,27 @@ function App() {
     });
   }
 
+  // Keep a customer-filtered list on the moved tasks, including undo and redo.
+  function followCustomerChange(history) {
+    const change = history[0]?.changes?.[0];
+    if (change?.field !== 'customer' || !change.before || !change.after ||
+        !history.every(({changes}) => changes?.length === 1 && changes[0].field === 'customer' &&
+          changes[0].before === change.before && changes[0].after === change.after)) return;
+    const before = customerValue(change.before);
+    const after = customerValue(change.after);
+    setScope(current => current.customer === before ? {...current, customer:after} : current);
+    if (searchQuery && [before, customerLabel(before)].some(name => name.toLowerCase() === searchQuery)) {
+      setSearchText(customerLabel(after));
+    }
+    const name = groupLabel({project:PRIVATE, customer:after});
+    setHiddenGroups(previous => {
+      if (!previous.has(name)) return previous;
+      const next = new Set(previous);
+      next.delete(name);
+      return next;
+    });
+  }
+
   async function reverseBoardAction(direction) {
     const action = boardHistory[direction].at(-1);
     if (!action) return;
@@ -1049,6 +1131,7 @@ function App() {
         const revisions = new Map(tasks.map(task => [task.id, task.revision]));
         const entries = action.map(entry => ({taskId:entry.taskId, entryId:entry.id, revision:revisions.get(entry.taskId)}));
         const {tasks:updated, history} = await api('/tasks/history/reverse', 'POST', {entries});
+        followCustomerChange(history);
         const byId = new Map(updated.map(task => [task.id, task]));
         setTasks(previous => previous.map(task => byId.get(task.id) || task));
         setBoardHistory(previous => ({
@@ -1162,15 +1245,37 @@ function App() {
     setBoardHistory(previous => ({undo:remaining(previous.undo),redo:remaining(previous.redo)}));
   }
 
+  function editCustomerGroup(customer, visibleCount) {
+    // Use the full active group, not just matches from the current search or filters.
+    const items = tasks.filter(task => isActiveTask(task) && task.project === PRIVATE && customerValue(task.customer) === customer);
+    setCustomerEdit({customer, visibleCount, items});
+  }
+
+  async function saveListGroup(items, target) {
+    return withHistoryWrite(async () => {
+      const result = await api('/tasks/group', 'POST', {tasks:items.map(({id,revision}) => ({id,revision})), target});
+      const updated = new Map(result.tasks.map(t => [t.id,t]));
+      setTasks(previous => previous.map(t => updated.get(t.id) ?? t));
+      if (result.history.length) setBoardHistory(previous => ({undo:[...previous.undo,result.history], redo:[]}));
+      return result.history;
+    }, true);
+  }
+
+  async function renameCustomerGroup(items, target) {
+    try {
+      const history = await saveListGroup(items, target);
+      followCustomerChange(history);
+      notify('已将 ' + history.length + ' 项任务的客户改为「' + customerLabel(target.customer) + '」');
+    } catch (failure) {
+      refresh().catch(() => {});
+      throw failure;
+    }
+  }
+
   async function moveListGroup(items,target) {
     try {
-      await withHistoryWrite(async ()=>{
-        const result=await api('/tasks/group','POST',{tasks:items.map(({id,revision})=>({id,revision})),target});
-        const updated=new Map(result.tasks.map(t=>[t.id,t]));
-        setTasks(prev=>prev.map(t=>updated.get(t.id) ?? t));
-        if (result.history.length) setBoardHistory(prev=>({undo:[...prev.undo,result.history],redo:[]}));
-        notify('已移动 '+result.history.length+' 项任务到「'+groupLabel(target)+'」');
-      },true);
+      const history = await saveListGroup(items, target);
+      notify('已移动 ' + history.length + ' 项任务到「' + groupLabel(target) + '」');
     } catch(failure) {notify(failure.message);refresh().catch(()=>{});}
   }
 
@@ -1436,7 +1541,8 @@ function App() {
           </Empty> : mode === 'board' ? <Kanban lanes={lanes} tasks={visible} allTasks={tasks} onNew={newTask} onMove={moveTask}
             selection={selection} titleOf={titleOf}
             renderTask={(task,lane)=><TaskCard task={task} lane={lane} config={config} wrapTask={wrapTask} selection={selection}/>}/> :
-            <List tasks={visible} customers={customers} onGroupMove={moveListGroup} config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
+            <List tasks={visible} customers={customers} onGroupMove={moveListGroup} onEditCustomer={editCustomerGroup}
+              config={config} archived={archiveView} trash={trashView} display={listDisplay} onMove={moveTask} wrapTask={wrapTask} selection={selection}
               changeTitleWidth={titleWidth => setListDisplay(previous => previous.titleWidth === titleWidth ? previous : {...previous,titleWidth})}
               collapsedGroups={collapsedGroups} toggleGroup={name=>setCollapsedGroups(previous=>{
               const next = new Set(previous);
@@ -1465,6 +1571,7 @@ function App() {
             refreshDetail(comment.taskId).catch(failure => notify(failure.message));
           }} onRemoveComment={removeComment} onUndo={reverseTaskHistory} historyBusy={historyBusy}/> : <p className="loading" role="status">正在加载任务…</p>}
     </Modal>}
+    {customerEdit && <CustomerGroupForm {...customerEdit} groups={groups} onSave={renameCustomerGroup} onClose={() => setCustomerEdit(null)}/>}
     {creatingProject && <ProjectForm onClose={() => setCreatingProject(false)} onSaved={({name, config:choices}) => {
       refreshVersion.current++;
       setConfig(choices);

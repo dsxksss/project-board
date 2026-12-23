@@ -41,7 +41,23 @@ test('跨组移动保留元数据，批量冲突回滚，支持整批撤销及�
   const privateTarget={project:'私有化部署',customer:'示例 A'};
   await call('tasks/group',{tasks:refs(redone.tasks),target:privateTarget},400);
   const deployed=await call('tasks/group',{tasks:refs(redone.tasks),target:{...privateTarget,product:'DataCore'}});
-  const other=await call('tasks/group',{tasks:refs(deployed.tasks),target:{...privateTarget,customer:'示例 B'}});
+  const extra=(await call('tasks',{...privateTarget,title:'示例 C',product:'Copilot',stage:'已完成',tags:['交接','文档']},201)).task;
+  const original=[...deployed.tasks,extra];
+  const personal={...privateTarget,customer:'自己'};
+  const renamed=await call('tasks/group',{tasks:refs(original),target:personal});
+  assert.deepEqual(renamed.history.map(entry=>entry.changes),original.map(()=>[
+    {field:'customer',before:privateTarget.customer,after:personal.customer}
+  ]));
+  const content=({revision,updated,...rest})=>rest;
+  assert.deepEqual(renamed.tasks.map(content),original.map(task=>({...content(task),customer:'自己'})));
+  const restored=await reverse(renamed);
+  assert.deepEqual(restored.tasks.map(content),original.map(content));
+  assert.deepEqual((await reverse(restored)).tasks.map(content),renamed.tasks.map(content));
+  const latest=(await call('tasks')).tasks;
+  const archived=(await call('tasks/archive',{tasks:refs([latest[2]]),archived:true})).tasks[0];
+  await call('tasks/group',{tasks:refs([latest[0],archived]),target:privateTarget},409);
+  assert.equal((await call('tasks')).tasks[0].customer,'自己');
+  const other=await call('tasks/group',{tasks:refs(latest.slice(0,2)),target:{...privateTarget,customer:'示例 B'}});
   assert.ok(other.tasks.every(x=>x.product==='DataCore' && x.customer==='示例 B'));
   const removed=(await call('tasks/deletion',{tasks:refs([other.tasks[1]]),deleted:true})).tasks[0];
   await call('tasks/group',{tasks:refs([other.tasks[0],removed]),target},409);
